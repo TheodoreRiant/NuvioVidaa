@@ -5,17 +5,22 @@ export function createPlayerScreenMethods73() {
   const { PlayerController, streamRepository, TrackingScrobbleService, ENGINEFS_NAVIGATION_CLEANUP_GRACE_MS } = internals;
 
   return {
-    cleanup() {
-      this.closeStreamInfo({ restore: false });
-      // Android stopAndRelease(): read the position before playback is torn down.
+    stopTrackingBeforeTeardown() {
+      // Android stopAndRelease(): report the position before playback is torn
+      // down, otherwise the stopped engine timeline reads back as zero.
       if (this.hasPresentedPlaybackFrame && !this.postPlayNaturalCompletionPrepared && TrackingScrobbleService.isEnabled()) {
         TrackingScrobbleService.stop(this.buildScrobbleContext());
       }
+    },
+    cleanup() {
+      this.closeStreamInfo({ restore: false });
+      this.stopTrackingBeforeTeardown();
       try {
         this.leavePartyPlayback();
       } catch (error) {
         console.warn("[party] leaving playback failed", error);
       }
+      this.closePartyModalDialog?.();
       this.unbindParty();
       this.partyPanelVisible = false;
       try {
@@ -46,6 +51,12 @@ export function createPlayerScreenMethods73() {
         this.postPlayPendingSelectAction = "";
         this.clearPostPlayFocusTimer();
         this.clearPostPlayLongPressTimer();
+        this.clearEpisodePanelLongPressTimer?.();
+        this.episodePanelPendingSelect = false;
+        this.episodePanelLongPressTriggered = false;
+        this.closeEpisodeOptionsDialog?.();
+        this.chaptersPanelVisible = false;
+        this.closeChaptersPanel?.({ restoreFocus: false });
         this.clearPostPlaySynopsisScrollAnimation();
         this.postPlayLongPressTriggered = false;
         this.cancelPostPlayPlayerSurfaceAnimation();
@@ -153,6 +164,8 @@ export function createPlayerScreenMethods73() {
           clearInterval(this.tickTimer);
           this.tickTimer = null;
         }
+        this.cancelPendingUiTick?.();
+        this.lastUiTickAt = 0;
 
         this.stopSkipIntervalCheckTimer();
 
@@ -160,6 +173,9 @@ export function createPlayerScreenMethods73() {
           clearTimeout(this.aspectToastTimer);
           this.aspectToastTimer = null;
         }
+        clearTimeout(this.sourceStartupTimeoutTimer);
+        this.sourceStartupTimeoutTimer = null;
+        this.sourceFallbackInFlight = false;
 
         if (this.parentalGuideTimer) {
           clearTimeout(this.parentalGuideTimer);
@@ -198,17 +214,39 @@ export function createPlayerScreenMethods73() {
         // video still playing (seen on Samsung Tizen when the EngineFS release
         // throws during cleanup and aborts the route navigation).
         try {
+          PlayerController.clearHdrDimPaintPending?.();
           PlayerController.stop();
         } catch (_) {}
+        this.clearHdrTransitionBlackout?.();
         try {
           if (this.container) {
             this.container.style.display = "none";
+            this.container.style?.removeProperty?.("--player-controls-brightness");
             this.container.querySelector("#playerUiRoot")?.remove();
             this.container.querySelector("#episodeSidePanel")?.remove();
           }
         } catch (_) {}
         this.uiRefs = null;
         this.lastUiTickState = null;
+        this.hdrPlaybackSourceKey = "";
+        this.hdrPlaybackSourceUrl = "";
+        this.hdrPlaybackKey = "";
+        this.hdrPlaybackFirstCheckedAt = 0;
+        this.hdrPlaybackCheckedAt = 0;
+        this.currentPlaybackIsHdr = undefined;
+        this.hdrDimApplied = false;
+        this.hdrAwaitingStreamStart = false;
+        this.hdrAwaitingStreamStartToken = 0;
+        this.hdrPresentationSignature = "";
+        this.hdrTransitionBlackoutPendingConfirmation = false;
+        this.hdrTransitionBlackoutUsedForSourceKey = "";
+        if (typeof this.clearPlayerBackNavigationGuard === "function") {
+          this.clearPlayerBackNavigationGuard();
+        } else {
+          this.playerBackNavigationInProgress = false;
+          this.playerFallbackNavigationInFlight = false;
+        }
+        this.playerHiddenExitPending = false;
       }
     }
   };

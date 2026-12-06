@@ -71,6 +71,7 @@ export function createPlayerScreenMethods15() {
     renderPlayerUi() {
       this.uiRefs = null;
       this.lastUiTickState = null;
+      this.renderedSubtitleAutoSyncStatusMarkup = "";
       this.container.querySelector("#playerUiRoot")?.remove();
 
       const root = document.createElement("div");
@@ -97,9 +98,10 @@ export function createPlayerScreenMethods15() {
         const header = this.getPlayerHeaderData();
         const loadingMeta = this.getLoadingOverlayMeta();
         const osdClockEnabled = Boolean(PlayerSettingsStore.get().osdClockEnabled);
+        const safeBackdropUrl = loadingMeta.backdropUrl ? escapeAttribute(loadingMeta.backdropUrl.replace(/'/g, "%27")) : "";
         root.innerHTML = `
             <div id="playerLoadingOverlay" class="player-loading-overlay">
-              <div class="player-loading-backdrop"${loadingMeta.backdropUrl ? ` style="background-image:url('${loadingMeta.backdropUrl}')"` : ""}></div>
+              <div class="player-loading-backdrop"${safeBackdropUrl ? ` style="background-image:url('${safeBackdropUrl}')"` : ""}></div>
               <div class="player-loading-gradient"></div>
               <div class="player-loading-center">
                 <div class="player-loading-identity${loadingMeta.logoUrl ? " has-logo" : ""}">
@@ -147,7 +149,8 @@ export function createPlayerScreenMethods15() {
             <div id="playerAssSubtitles" class="player-ass-subtitles hidden" aria-hidden="true"></div>
 
             <div id="playerSeekOverlay" class="player-seek-overlay hidden">
-              <div class="player-seek-overlay-track"><div id="playerSeekFill" class="player-seek-fill"></div></div>
+              <div id="playerSeekChapterTitle" class="player-chapter-current-title hidden"></div>
+              <div class="player-seek-overlay-track"><div id="playerSeekFill" class="player-seek-fill"></div><div id="playerSeekChapterMarks" class="player-chapter-marks"></div></div>
               <div class="player-seek-overlay-bottom">
                 <span id="playerSeekDirection" class="player-seek-direction"></span>
                 <span id="playerSeekPreview" class="player-seek-preview">0:00 / 0:00</span>
@@ -162,6 +165,7 @@ export function createPlayerScreenMethods15() {
 
             <div id="playerModalBackdrop" class="player-modal-backdrop hidden"></div>
             <div id="playerSubtitleDialog" class="player-modal player-subtitle-modal hidden"></div>
+            <div id="playerSubtitleAutoSyncStatus" class="player-subtitle-autosync-status hidden" role="status"></div>
             <div id="playerSubtitleDelayOverlay" class="player-subtitle-delay-overlay hidden"></div>
             <div id="playerSubtitleTimingDialog" class="player-subtitle-timing-modal hidden"></div>
             <div id="playerAudioDialog" class="player-modal player-audio-modal hidden"></div>
@@ -186,10 +190,12 @@ export function createPlayerScreenMethods15() {
                 </div>
 
                 <div class="player-controls-bar">
+                  <div id="playerChapterTitle" class="player-chapter-current-title hidden"></div>
                   <div id="playerProgressShell" class="player-progress-shell focusable${isLivePlayback ? " hidden" : ""}" role="slider" aria-label="${escapeAttribute(t("cd_seek_bar", {}, "Seek bar"))}" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0" tabindex="-1" data-player-pointer-action="progress">
                     <div class="player-progress-track">
                       <div id="playerProgressBuffered" class="player-progress-buffered"></div>
                       <div id="playerProgressFill" class="player-progress-fill"></div>
+                      <div id="playerProgressChapterMarks" class="player-chapter-marks"></div>
                     </div>
                   </div>
 
@@ -205,6 +211,9 @@ export function createPlayerScreenMethods15() {
 
       this.container.appendChild(root);
       this.cachePlayerUiRefs(root);
+      if (!this.isExternalFrameMode()) {
+        this.syncHdrPresentation?.();
+      }
       this.syncPlayerOverlayLayoutState();
       this.bindLoadingLogoFallback();
       if (!this.isExternalFrameMode()) {
@@ -257,6 +266,7 @@ export function createPlayerScreenMethods15() {
             postPlay: uiRoot.querySelector("#playerPostPlayRecommendation"),
             modalBackdrop: uiRoot.querySelector("#playerModalBackdrop"),
             subtitleDialog: uiRoot.querySelector("#playerSubtitleDialog"),
+            subtitleAutoSyncStatus: uiRoot.querySelector("#playerSubtitleAutoSyncStatus"),
             subtitleDelayOverlay: uiRoot.querySelector("#playerSubtitleDelayOverlay"),
             subtitleTimingDialog: uiRoot.querySelector("#playerSubtitleTimingDialog"),
             audioDialog: uiRoot.querySelector("#playerAudioDialog"),
@@ -270,6 +280,10 @@ export function createPlayerScreenMethods15() {
             endsAt: uiRoot.querySelector("#playerEndsAt"),
             progressBuffered: uiRoot.querySelector("#playerProgressBuffered"),
             progressFill: uiRoot.querySelector("#playerProgressFill"),
+            progressChapterMarks: uiRoot.querySelector("#playerProgressChapterMarks"),
+            chapterTitle: uiRoot.querySelector("#playerChapterTitle"),
+            seekChapterMarks: uiRoot.querySelector("#playerSeekChapterMarks"),
+            seekChapterTitle: uiRoot.querySelector("#playerSeekChapterTitle"),
             controlButtons: uiRoot.querySelector("#playerControlButtons"),
             timeLabel: uiRoot.querySelector("#playerTimeLabel"),
             startupErrorButton: uiRoot.querySelector("#playerStartupErrorOverlay .player-startup-error-button")

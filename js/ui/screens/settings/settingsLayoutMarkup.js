@@ -9,6 +9,7 @@ export function renderLayoutMarkup(model) {
   const isModernLayout = selectedLayout === "modern";
   const isModernLandscape = isModernLayout && Boolean(model.layout.modernLandscapePostersEnabled);
   const cardExpansionEnabled = Boolean(model.layout.focusedPosterBackdropExpandEnabled);
+  const trailerAutoplayEnabled = Boolean(model.player?.trailerAutoplay);
   const showAutoplayRow = cardExpansionEnabled || isModernLandscape;
   const continueWatchingSortMode = String(model.layout.continueWatchingSortMode || "default");
   const continueWatchingSortLabel =
@@ -17,6 +18,13 @@ export function renderLayoutMarkup(model) {
       : continueWatchingSortMode === "streaming_style"
         ? t("settings.layout.continueWatchingSort.streamingStyle", {}, "Streaming Style")
         : t("settings.layout.continueWatchingSort.default", {}, "Default");
+  const continueWatchingClickAction = String(model.layout.continueWatchingClickAction || "STREAM");
+  const continueWatchingClickLabel =
+    continueWatchingClickAction === "DETAILS"
+      ? t("layout_cw_click_details", {}, "Open Details")
+      : continueWatchingClickAction === "DETAILS_FOR_UPCOMING"
+        ? t("layout_cw_click_details_upcoming", {}, "Details for Upcoming Only")
+        : t("layout_cw_click_stream", {}, "Open Stream");
   const homeRatingsShown = model.layout.homeImdbRatingsVisibility !== "HIDE_ALL";
   const detailRatingsVisibility = String(model.layout.detailImdbRatingsVisibility || "SHOW_ALL");
   const detailRatingsVisibilityLabel =
@@ -92,8 +100,8 @@ export function renderLayoutMarkup(model) {
                 !isModernLayout && model.layout.heroSectionEnabled
                   ? this.renderActionRow({
                       focusKey: "layout:heroCatalogs",
-                      title: t("layout_hero_catalog", {}, "Hero catalogs"),
-                      subtitle: t("layout_hero_catalog_sub", {}, "Choose catalogs used by the Hero section."),
+                      title: t("layout_hero_catalogs", {}, "Hero Catalogs"),
+                      subtitle: t("layout_hero_catalogs_sub", {}, "Select one or more catalogs for hero content."),
                       value: String(model.layout.heroCatalogKeys?.length || 0)
                     })
                   : ""
@@ -138,10 +146,20 @@ export function renderLayoutMarkup(model) {
               subtitle: t("settings.layout.heroSection.subtitle"),
               checked: Boolean(model.layout.heroSectionEnabled)
             })}
-            ${model.layout.heroSectionEnabled ? this.renderActionRow({ focusKey: "layout:heroCatalogs", title: t("layout_hero_catalog", {}, "Hero catalogs"), subtitle: t("layout_hero_catalog_sub", {}, "Choose catalogs used by the Hero section"), value: model.layout.heroCatalogKeys?.length ? String(model.layout.heroCatalogKeys.length) : t("common_all", {}, "All") }) : ""}
+            ${model.layout.heroSectionEnabled ? this.renderActionRow({ focusKey: "layout:heroCatalogs", title: t("layout_hero_catalogs", {}, "Hero Catalogs"), subtitle: t("layout_hero_catalogs_sub", {}, "Select one or more catalogs for hero content."), value: model.layout.heroCatalogKeys?.length ? String(model.layout.heroCatalogKeys.length) : t("common_all", {}, "All") }) : ""}
             `
                 : ""
             }
+            ${this.renderToggleRow({
+              focusKey: "layout:heroDescriptionAutoScroll",
+              title: t("layout_hero_description_auto_scroll", {}, "Auto-scroll Descriptions"),
+              subtitle: t(
+                "layout_hero_description_auto_scroll_sub",
+                {},
+                "Slowly scroll long descriptions on the Home screen instead of cutting them off."
+              ),
+              checked: Boolean(model.layout.heroDescriptionAutoScrollEnabled)
+            })}
             ${this.renderActionRow({
               focusKey: "layout:searchDiscover",
               title: t("layout_discover_location_action", {}, "Discover location"),
@@ -242,6 +260,12 @@ export function renderLayoutMarkup(model) {
               checked: model.layout.showUnairedNextUp !== false
             })}
             ${this.renderActionRow({
+              focusKey: "layout:continueWatchingClickAction",
+              title: t("layout_cw_click_action", {}, "On Select"),
+              subtitle: t("layout_cw_click_action_sub", {}, "What opens when you select a Continue Watching item"),
+              value: continueWatchingClickLabel
+            })}
+            ${this.renderActionRow({
               focusKey: "layout:continueWatchingSortMode",
               title: t("settings.layout.continueWatchingSort.title", {}, "Sort Order"),
               subtitle: t(
@@ -270,6 +294,12 @@ export function renderLayoutMarkup(model) {
           <div class="settings-stack">
             ${this.renderToggleRow({ focusKey: "layout:detail:shuffle", title: t("random_episode_title"), subtitle: t("layout_random_episode_sub"), checked: Boolean(model.layout.randomEpisodeEnabled) })}
             ${this.renderToggleRow({
+              focusKey: "layout:detail:seasonPosters",
+              title: t("layout_season_posters", {}, "Season Posters"),
+              subtitle: t("layout_season_posters_sub", {}, "Show seasons as posters instead of text tabs when available."),
+              checked: model.layout.detailSeasonPostersEnabled === true
+            })}
+            ${this.renderToggleRow({
               focusKey: "layout:detail:blurUnwatched",
               title: t("settings.layout.blurUnwatched.title"),
               subtitle: t("settings.layout.blurUnwatched.subtitle"),
@@ -280,6 +310,46 @@ export function renderLayoutMarkup(model) {
               title: t("layout_episode_ratings", {}, "Episode Ratings"),
               subtitle: t("layout_episode_ratings_sub", {}, "Choose which episode ratings are visible."),
               value: detailRatingsVisibilityLabel
+            })}
+            ${this.renderToggleRow({
+              focusKey: "layout:detail:trailerAutoplay",
+              title: t("settings.playback.autoplayTrailer.title"),
+              subtitle: t("settings.playback.autoplayTrailer.subtitle"),
+              checked: trailerAutoplayEnabled
+            })}
+            ${
+              trailerAutoplayEnabled
+                ? this.renderToggleRow({
+                    focusKey: "layout:detail:trailerBackground",
+                    title: t("layout_trailer_play_in_background", {}, "Play in Background"),
+                    subtitle: t(
+                      "layout_trailer_play_in_background_sub",
+                      {},
+                      "Play the trailer in place of the backdrop while the page stays visible."
+                    ),
+                    checked: model.layout.trailerPlayInBackground === true
+                  })
+                : ""
+            }
+            ${
+              trailerAutoplayEnabled
+                ? this.renderActionRow({
+                    focusKey: "layout:detail:trailerDelay",
+                    title: t("audio_trailer_delay"),
+                    subtitle: t("audio_trailer_delay_sub", {}, "Delay before trailer playback starts"),
+                    value: `${model.player?.trailerDelaySeconds ?? 7}s`
+                  })
+                : ""
+            }
+            ${this.renderToggleRow({
+              focusKey: "layout:detail:trailerSubtitles",
+              title: t("layout_trailer_subtitles", {}, "Trailer Subtitles"),
+              subtitle: t(
+                "layout_trailer_subtitles_sub",
+                {},
+                "Show captions on trailers in your preferred subtitle language, when available."
+              ),
+              checked: model.player?.trailerSubtitles === true
             })}
             ${this.renderToggleRow({
               focusKey: "layout:detail:trailerButton",
@@ -347,6 +417,16 @@ export function renderLayoutMarkup(model) {
             }
             ${
               isModernLayout && showAutoplayRow && Boolean(model.layout.focusedPosterBackdropTrailerEnabled)
+                ? this.renderToggleRow({
+                    focusKey: "layout:focusedPosterTrailerContinueInDetails",
+                    title: t("layout_trailer_continue_in_details", {}, "Continue Trailer in Details"),
+                    subtitle: t("layout_trailer_continue_in_details_sub", {}, "Keep the trailer playing when you open the details page."),
+                    checked: model.layout.focusedPosterTrailerContinueInDetails === true
+                  })
+                : ""
+            }
+            ${
+              isModernLayout && showAutoplayRow && Boolean(model.layout.focusedPosterBackdropTrailerEnabled)
                 ? this.renderActionRow({
                     focusKey: "layout:focusedPosterTrailerTarget",
                     title: t("settings.layout.trailerTarget.title"),
@@ -354,7 +434,9 @@ export function renderLayoutMarkup(model) {
                     value:
                       String(model.layout.focusedPosterBackdropTrailerPlaybackTarget || "hero_media") === "expanded_card"
                         ? t("settings.layout.trailerTargets.expandedCard")
-                        : t("settings.layout.trailerTargets.heroMedia")
+                        : String(model.layout.focusedPosterBackdropTrailerPlaybackTarget || "hero_media") === "hero_media_no_expand"
+                          ? t("settings.layout.trailerTargets.heroMediaNoExpand")
+                          : t("settings.layout.trailerTargets.heroMedia")
                   })
                 : ""
             }

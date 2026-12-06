@@ -20,7 +20,12 @@ let bridgeStartCalls = 0;
 let applicationLaunchCalls = 0;
 let applicationControlCalls = 0;
 
-function installTizen({ webService = false, launchAvailable = true } = {}) {
+function installTizen({
+  webService = false,
+  launchAvailable = true,
+  launchStarts = true,
+  platformVersion = "9.0"
+} = {}) {
   globalThis.tizen = {
     ApplicationControl: class ApplicationControl {
       constructor(operation) {
@@ -29,7 +34,7 @@ function installTizen({ webService = false, launchAvailable = true } = {}) {
     },
     systeminfo: {
       getCapability(name) {
-        if (name.includes("platform.version")) return "9.0";
+        if (name.includes("platform.version")) return platformVersion;
         if (name.includes("web.service")) return webService;
         return false;
       }
@@ -45,7 +50,7 @@ function installTizen({ webService = false, launchAvailable = true } = {}) {
         }
         assert.equal(serviceId, "DemoPkg.EngineFsService");
         applicationControlCalls += 1;
-        serviceStarted = true;
+        serviceStarted = serviceStarted || launchStarts;
         onSuccess?.();
       },
       launch(serviceId, onSuccess, onFailure) {
@@ -55,7 +60,7 @@ function installTizen({ webService = false, launchAvailable = true } = {}) {
         }
         assert.equal(serviceId, "DemoPkg.EngineFsService");
         applicationLaunchCalls += 1;
-        serviceStarted = true;
+        serviceStarted = serviceStarted || launchStarts;
         onSuccess?.();
       }
     }
@@ -72,13 +77,18 @@ globalThis.fetch = async () => {
   };
 };
 
-function resetState({ webService = false, launchAvailable = true } = {}) {
+function resetState({
+  webService = false,
+  launchAvailable = true,
+  launchStarts = true,
+  platformVersion = "9.0"
+} = {}) {
   serviceStarted = false;
   bridgeStartCalls = 0;
   applicationLaunchCalls = 0;
   applicationControlCalls = 0;
   globalThis.__NUVIO_TIZEN_WRT_SERVICE__ = undefined;
-  installTizen({ webService, launchAvailable });
+  installTizen({ webService, launchAvailable, launchStarts, platformVersion });
   Platform.current = null;
   resetTizenCapabilitiesCache();
 }
@@ -105,7 +115,7 @@ try {
   };
   const subtitle = await TizenEngineFsService.ensureStarted({ purpose: "subtitle" });
   assert.equal(subtitle.status, "success");
-  assert.equal(subtitle.startMethod, "wrt-service-legacy");
+  assert.equal(subtitle.startMethod, "wrt-service");
   assert.equal(bridgeStartCalls, 1);
   assert.equal(applicationLaunchCalls, 0);
 
@@ -126,7 +136,7 @@ try {
   };
   const defaultBridge = await TizenEngineFsService.ensureStarted({ purpose: "subtitle" });
   assert.equal(defaultBridge.status, "success");
-  assert.equal(defaultBridge.startMethod, "wrt-service-legacy");
+  assert.equal(defaultBridge.startMethod, "wrt-service");
   assert.equal(bridgeStartCalls, 1);
 
   // The same packaged service remains available to P2P and the proxy.
@@ -144,7 +154,7 @@ try {
   };
   const p2p = await TizenEngineFsService.ensureStarted({ purpose: "p2p" });
   assert.equal(p2p.status, "success");
-  assert.equal(p2p.startMethod, "wrt-service-legacy");
+  assert.equal(p2p.startMethod, "wrt-service");
   assert.equal(bridgeStartCalls, 1);
 
   // If the bridge is absent, the documented application launch fallback still
@@ -162,6 +172,42 @@ try {
   assert.equal(official.startMethod, "tizen-application-control-default");
   assert.equal(applicationControlCalls, 1);
   assert.equal(applicationLaunchCalls, 0);
+
+  // Tizen 9/10 export the Service class instead of startService() and accept
+  // launch calls without starting the service. Service#start() may stay
+  // pending while the service already runs.
+  class TizenTenService {
+    constructor(serviceId) {
+      assert.equal(serviceId, "DemoPkg.EngineFsService");
+      this.serviceId = serviceId;
+    }
+    start() {
+      bridgeStartCalls += 1;
+      serviceStarted = true;
+      return new Promise(() => {});
+    }
+  }
+  for (const webService of [false, true]) {
+    resetState({ webService, launchStarts: false });
+    globalThis.__NUVIO_TIZEN_WRT_SERVICE__ = { Service: TizenTenService };
+    const tizenTen = await TizenEngineFsService.ensureStarted({ purpose: "p2p" });
+    assert.equal(tizenTen.status, "success");
+    assert.equal(tizenTen.startMethod, "wrt-service");
+    assert.equal(bridgeStartCalls, 1);
+    assert.equal(applicationLaunchCalls, 0);
+    assert.equal(applicationControlCalls, 0);
+  }
+
+  // Tizen 6 (QN95A, #1610) exports only the Service class. 1.4.1 found no
+  // startService() there and launched the service as its own application; a
+  // Service-class start is tied to the app and left the exit black for ~20 s.
+  resetState({ webService: false, platformVersion: "6.0" });
+  globalThis.__NUVIO_TIZEN_WRT_SERVICE__ = { Service: TizenTenService };
+  const tizenSix = await TizenEngineFsService.ensureStarted({ purpose: "p2p" });
+  assert.equal(tizenSix.status, "success");
+  assert.equal(tizenSix.startMethod, "tizen-application-launch");
+  assert.equal(bridgeStartCalls, 0);
+  assert.equal(applicationLaunchCalls, 1);
 
   console.log("tizen subtitle service start tests passed");
 } finally {

@@ -53,6 +53,12 @@
   display: none;
 }
 
+body:not(.performance-constrained) .settings-group-card-fill {
+  will-change: scroll-position;
+  transform: translateZ(0);
+  contain: layout style;
+}
+
 .settings-stack {
   display: flex;
   flex-direction: column;
@@ -139,7 +145,7 @@
   min-height: 64px;
   padding: 16px 24px;
   border-radius: 16px;
-  background: rgb(var(--secondary-color-rgb) / 0.1);
+  background: rgba(var(--secondary-color-rgb-legacy), 0.1);
   display: flex;
   align-items: center;
   gap: 16px;
@@ -459,5 +465,5 @@
 
 .settings-toggle-pill.is-checked {
   justify-content: flex-end;
-  background: rgb(var(--secondary-color-rgb) / 0.35);
+  background: rgba(var(--secondary-color-rgb-legacy), 0.35);
 }
