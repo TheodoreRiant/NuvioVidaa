@@ -59,7 +59,7 @@ assert.equal(describeViewport({}), "0x0@0");
       keys.add(match[1]);
     }
   });
-  assert.ok(keys.has("auth.qr.expires"));
+  assert.ok(keys.has("auth.qr.cardTitle"), "QR screen keys found");
   keys.forEach((key) => {
     const alias = aliasOf(key);
     assert.ok(alias, `${key} has an alias`);

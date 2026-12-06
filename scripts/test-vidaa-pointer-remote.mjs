@@ -25,6 +25,8 @@ Object.defineProperty(globalThis, "navigator", {
   configurable: true
 });
 globalThis.location = { search: "" };
+// The focus engine resets held keys when the window loses focus.
+globalThis.window = { addEventListener: () => {}, removeEventListener: () => {} };
 globalThis.__NUVIO_PLATFORM__ = "vidaa";
 
 const { Platform } = await import("../js/platform/index.js");
