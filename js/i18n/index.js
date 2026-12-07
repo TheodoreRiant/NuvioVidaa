@@ -7,6 +7,7 @@ const SUPPORTED_LOCALES = [
   "en",
   "ar",
   "bg",
+  "bn",
   "bs",
   "cs",
   "da",
@@ -17,6 +18,7 @@ const SUPPORTED_LOCALES = [
   "fr",
   "he",
   "hi",
+  "hr",
   "hu",
   "id",
   "it",
@@ -49,6 +51,7 @@ const KEY_ALIASES = {
   "common.normal": "player_speed_normal",
   "common.notSet": "mdblist_not_set",
   "common.off": "subtitle_off",
+  "common.on": "subtitle_style_on",
   "common.retry": "action_retry",
   "common.save": "action_save",
   "common.systemDefault": "appearance_language_system",
@@ -278,6 +281,7 @@ const KEY_ALIASES = {
   "settings.layout.trailerTarget.title": "layout_trailer_location",
   "settings.layout.trailerTargets.expandedCard": "layout_trailer_expanded_card",
   "settings.layout.trailerTargets.heroMedia": "layout_trailer_hero_media",
+  "settings.layout.trailerTargets.heroMediaNoExpand": "layout_trailer_hero_media_no_expand",
   "settings.layout.useEpisodeThumbnailsInCw.subtitle": "layout_use_episode_thumbnails_cw_sub",
   "settings.layout.useEpisodeThumbnailsInCw.title": "layout_use_episode_thumbnails_cw",
   "settings.playback.nextEpisodeThresholdMinutes.subtitle": "autoplay_threshold_min_sub",
@@ -383,20 +387,28 @@ const KEY_ALIASES = {
   "auth.qr.continueWithoutAccount": "auth_qr_continue_without_account",
   "auth.qr.configureServer": "auth_qr_configure_server",
   "auth.qr.expired": "qr_login_expired",
+  "auth.qr.expires": "auth_qr_expires",
+  "auth.qr.invalidRedirect": "account_error_qr_login_misconfigured",
   "auth.qr.leftDescriptionSignedIn": "auth_qr_connected",
   "auth.qr.leftDescriptionSignedOut": "auth_qr_phone_hint",
   "auth.qr.manualInstruction": "auth_qr_manual_instruction",
+  "auth.qr.missingExtension": "account_error_qr_login_missing_setup",
+  "auth.qr.missingFunction": "account_error_qr_login_outdated",
+  "auth.qr.networkError": "qr_login_start_failed",
   "auth.qr.notConfigured": "auth_qr_not_configured",
   "auth.qr.preparing": "auth_qr_generating",
+  "auth.qr.qrImageAlt": "auth_qr_account_login",
   "auth.qr.refresh": "auth_qr_refresh",
   "auth.qr.scanPrompt": "auth_qr_scan_instruction",
   "auth.qr.waitingApproval": "qr_login_pending",
   "auth.qr.scanAndSignIn": "auth_qr_scan_instruction",
   "auth.qr.scanInstruction": "auth_qr_scan_instruction",
+  "auth.qr.serviceUnavailable": "auth_qr_unavailable",
   "auth.qr.success": "qr_login_success",
   "auth.qr.syncedData": "auth_qr_synced_data",
   "auth.qr.title": "auth_qr_title",
   "auth.qr.unavailable": "auth_qr_unavailable",
+  "auth.qr.unavailableWithReason": "auth_qr_unavailable",
   "auth.email.emailLabel": "auth_email_email_label",
   "auth.email.hint": "auth_email_hint",
   "auth.email.instruction": "auth_email_instruction",
@@ -501,10 +513,15 @@ function resolvePreferredLocale(preferred = null) {
 function interpolate(template, params = {}) {
   const values = Array.isArray(params) ? params : Object.values(params || {});
   let sequentialIndex = 0;
+  // Like Android's String.format, "%%" becomes "%" only when the string is
+  // formatted with arguments; a plain getString() keeps the text as written.
+  const formatted = values.length > 0;
   return String(template || "")
     .replace(/\{\{(\w+)\}\}/g, (_, key) => String(params?.[key] ?? ""))
-    .replace(/%(\d+)\$[a-z]/gi, (_, index) => String(values[Number(index) - 1] ?? ""))
-    .replace(/%[a-z]/gi, () => String(values[sequentialIndex++] ?? ""))
+    .replace(/%%|%(\d+)\$[a-z]|%[a-z]/gi, (match, index) => {
+      if (match === "%%") return formatted ? "%" : match;
+      return String((index ? values[Number(index) - 1] : values[sequentialIndex++]) ?? "");
+    })
     .replace(/\\'/g, "'")
     .replace(/\\"/g, '"');
 }
@@ -658,6 +675,8 @@ function warnMissingKey(locale, key) {
   console.warn(`Missing translation for "${key}" in locale "${locale}"`);
 }
 
+let localeInitSeq = 0;
+
 export const I18n = {
   async init(preferred = null) {
     const locale = resolvePreferredLocale(preferred);
@@ -668,17 +687,26 @@ export const I18n = {
       return await initPromise;
     }
 
+    // The newest request wins: a slower earlier load must not overwrite the
+    // locale that a later init() already switched to.
+    const seq = ++localeInitSeq;
     currentLocale = locale;
     initPromise = (async () => {
-      activeMessages = await loadLocaleMessages(locale);
-      initialized = true;
+      const loaded = await loadLocaleMessages(locale);
+      if (seq === localeInitSeq) {
+        activeMessages = loaded;
+        currentLocale = locale;
+        initialized = true;
+      }
       return currentLocale;
     })();
 
     try {
       return await initPromise;
     } finally {
-      initPromise = null;
+      if (seq === localeInitSeq) {
+        initPromise = null;
+      }
     }
   },
 

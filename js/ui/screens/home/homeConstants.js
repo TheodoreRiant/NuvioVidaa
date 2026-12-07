@@ -6,6 +6,11 @@ export const HOME_LAYOUT_SEQUENCE = ["modern", "grid", "classic"];
 
 export const CW_MAX_NEXT_UP_LOOKUPS = 32;
 export const CW_MAX_NEXT_UP_CONCURRENCY = 4;
+// Android resolves the seeds outside the recent lookups in a background pass
+// instead of dropping them. Smart TV waits for the first paint and focus to
+// settle before starting that pass, then works through the seeds one batch at a
+// time so the row stays responsive on low-end hardware.
+export const CW_OLDER_NEXT_UP_START_DELAY_MS = 2000;
 export const CW_MAX_ENRICHMENT_CONCURRENCY = 4;
 export const CW_MAX_VISIBLE_ITEMS = 300;
 export const CW_DISPLAY_SNAPSHOT_MAX_ITEMS = 50;
@@ -14,6 +19,8 @@ export const CW_RENDER_BATCH_ITEMS_CONSTRAINED = 18;
 export const CW_RENDER_BATCH_ITEMS_LEGACY_TV = 12;
 export const CW_RENDER_LOAD_AHEAD_ITEMS = 4;
 export const CW_DAYS_CAP = 60;
+// Legacy constant: Android and the mobile app no longer use a start threshold
+// (any saved, non-completed progress counts). Kept only for the existing re-exports.
 export const CW_PROGRESS_START_THRESHOLD = WATCH_PROGRESS_STARTED_THRESHOLD;
 export const CW_ENTER_DELAY_MS = 320;
 export const CW_HOLD_DELAY_MS = 650;
@@ -51,6 +58,11 @@ export const HOME_ROW_TIMEOUT_MS = 3500;
 // out and kept the previous catalog list for the whole 6h cache window.
 export const HOME_ADDON_MANIFEST_TIMEOUT_MS = 30000;
 export const HOME_CATALOG_REFRESH_TTL_MS = 15 * 60 * 1000;
+// Android comes back to an already laid out Home, so its resume work never
+// competes with focus restoration. On Smart TV the signature rebuild and the
+// watch/catalog reconciliation would otherwise start in the same frame as the
+// restored focus and the first D-pad presses.
+export const HOME_ROUTE_RETURN_SETTLE_MS = 500;
 export const HOME_ROW_RETRY_TIMEOUT_MS = 12000;
 export const HOME_BACKGROUND_RENDER_DELAY_MS = 120;
 export const HOME_BACKGROUND_RENDER_DELAY_LEGACY_MS = 180;
@@ -59,10 +71,6 @@ export const HOME_BACKGROUND_RENDER_DELAY_LEGACY_MS = 180;
 // screen, because a hydrated image is never released. Rows stay mounted, so the
 // cost only ever grows and the renderer was killed around 477MB.
 //
-// Images this far outside the viewport give their bitmap back. The margin sits
-// well beyond the hydration margin so moving between two rows cannot drop an
-// image and immediately reload it.
-export const HOME_LAZY_IMAGE_EVICT_MARGIN_PX = 1600;
 export const HOME_LEGACY_LAZY_HYDRATION_DEBOUNCE_MS = 180;
 export const HOME_LEGACY_LAZY_HYDRATION_MAX_PER_FRAME = 2;
 export const HOME_LEGACY_HERO_BACKDROP_CROSSFADE_MS = 300;

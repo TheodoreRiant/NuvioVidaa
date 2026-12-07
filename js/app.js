@@ -2,12 +2,23 @@ import "./ui/components/serverWatchedNotice.js";
 import { MediaServerSyncService } from "./core/profile/mediaServerSyncService.js";
 import { installCustomPosterFallback } from "./core/poster/customPoster.js";
 import { installWebOsImgurImageFallback } from "./core/media/imageProxy.js";
+import { startTvArtworkLazyLoader } from "./ui/images/tvArtworkLazyLoader.js";
+import { getHomeArtworkJobStats } from "./ui/images/tvPosterRescaler.js";
+import { installFrameBudgetSampler } from "./core/diagnostics/frameBudget.js";
 import { AmbientMode } from "./ui/ambient/ambientMode.js";
+import { isAmbientTrailerPlaying } from "./ui/ambient/ambientPlaybackPolicy.js";
 /* global __NUVIO_APP_VERSION__ */
 
 import "./core/diagnostics/consoleDebugBuffer.js";
+import { markBootTiming } from "./core/diagnostics/bootTiming.js";
+import {
+  buildHomeActivitySnapshot,
+  readHomeActivitySnapshot,
+  recordFramePaceDemotion,
+  setFramePaceHomeActivityProvider
+} from "./core/diagnostics/framePaceDiagnostics.js";
 import { detailWatchedEnrichmentService } from "./data/repository/detailWatchedEnrichmentService.js";
-import { NON_BACKSTACK_ROUTES, Router } from "./ui/navigation/router.js";
+import { HomeScreen, NON_BACKSTACK_ROUTES, Router } from "./ui/navigation/router.js";
 import { FocusEngine } from "./ui/navigation/focusEngine.js";
 import { PlayerController } from "./core/player/playerController.js";
 import { AuthManager } from "./core/auth/authManager.js";
@@ -16,18 +27,36 @@ import { DeviceSessionRegistration } from "./core/auth/deviceSessionRegistration
 import { ProfileManager } from "./core/profile/profileManager.js";
 import { MemberAccessRepository } from "./data/remote/supabase/memberAccessRepository.js";
 import { ProfileSyncService } from "./core/profile/profileSyncService.js";
+import { ProfileSettingsSyncService } from "./core/profile/profileSettingsSyncService.js";
 import { StartupSyncService } from "./core/profile/startupSyncService.js";
 import { ProviderCredentialSyncService } from "./core/profile/providerCredentialSyncService.js";
 import { ThemeManager } from "./ui/theme/themeManager.js";
 import { renderAppShell } from "./bootstrap/renderAppShell.js";
 import { renderAddonRemotePage } from "./bootstrap/renderAddonRemotePage.js";
-import { preloadStreamBadgeImages } from "./ui/screens/stream/streamScreen.js";
 import { warmStreamingLibs } from "./runtime/loadStreamingLibs.js";
+import { runAfterFirstHomePaint } from "./runtime/startupScheduler.js";
 import { Platform } from "./platform/index.js";
 import { TizenCapabilities } from "./platform/tizen/tizenCapabilities.js";
 import { PluginServiceClient } from "./platform/pluginServiceClient.js";
-import { getTvRuntimePerformanceProfile } from "./platform/tvRuntimePerformance.js";
+import {
+  getTvRuntimePerformanceProfile,
+  setSessionTvTier
+} from "./platform/tvRuntimePerformance.js";
+import {
+  createFramePaceMonitor,
+  getRecoveryTrialDelayMs,
+  shouldAttemptTvRecoveryTrial,
+  storeMeasuredTvTier,
+  clearMeasuredTvTier,
+  readForcedTvTier,
+  TV_FRAME_PACE_POLICY,
+  TV_RECOVERY_TRIAL_POLICY
+} from "./platform/tvAdaptiveTier.js";
+import { getDeviceMemoryGb, isLowMemoryDevice } from "./platform/tvPerformancePolicy.js";
+import { installVidaaStartupReport } from "./platform/vidaa/vidaaStartupReport.js";
+import { installVidaaSplash } from "./platform/vidaa/vidaaSplash.js";
 import { LocalStore } from "./core/storage/localStore.js";
+import { LocalStoreBackup } from "./core/storage/localStoreBackup.js";
 import { I18n } from "./i18n/index.js";
 import { getLatestAppUpdateWithRetry } from "./core/update/appUpdateService.js";
 import { shouldShowUpdate } from "./core/update/updateBannerPolicy.js";
@@ -59,6 +88,45 @@ LocalStore.remove("rotatedDpadMapping");
   }
 })();
 
+// All imported modules have been evaluated at this point: the gap from the
+// boot-guard mark to this one is the bundle fetch + parse + compile cost.
+markBootTiming("app-bundle-evaluated");
+
+// Web fonts used to be `@import`ed at the top of the stylesheet, which made
+// first paint wait for fonts.googleapis.com (DNS + TLS, or a long failure on
+// offline TVs). Load the same stylesheets from here instead: the CSSOM no
+// longer blocks on them, the fonts still swap in once available, and the
+// Material Icons ligature names stay hidden until that font is ready.
+const REMOTE_FONT_STYLESHEETS = Object.freeze({
+  text: "https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,100..1000;1,9..40,100..1000&family=Inter:ital,opsz,wght@0,14..32,100..900;1,14..32,100..900&family=Open+Sans:ital,wght@0,300..800;1,300..800&display=swap",
+  icons: "https://fonts.googleapis.com/icon?family=Material+Icons"
+});
+
+function loadRemoteStylesheet(href) {
+  return new Promise((resolve) => {
+    try {
+      const head = document.head || document.documentElement;
+      if (!head) {
+        resolve(false);
+        return;
+      }
+      const link = document.createElement("link");
+      link.rel = "stylesheet";
+      link.href = href;
+      link.onload = () => resolve(true);
+      link.onerror = () => resolve(false);
+      // Before the local sheets, like the old @imports: they rely on source
+      // order to size `.material-icons` (Google's sheet sets 24px).
+      head.insertBefore(link, head.querySelector('link[rel="stylesheet"]'));
+    } catch (_) {
+      resolve(false);
+    }
+  });
+}
+
+const materialIconsStylesheetLoaded = loadRemoteStylesheet(REMOTE_FONT_STYLESHEETS.icons);
+void loadRemoteStylesheet(REMOTE_FONT_STYLESHEETS.text);
+
 const GUEST_QR_BYPASS_KEY = "skipAuthQrGate";
 const SIGNED_OUT_ALLOWED_ROUTES = new Set([
   "trakt",
@@ -68,6 +136,8 @@ const SIGNED_OUT_ALLOWED_ROUTES = new Set([
 ]);
 let hasSelectedProfileThisSession = false;
 let appShellRendered = false;
+// VIDAA only: measures startup on the TV and sends one report per launch.
+let vidaaStartupReport = null;
 let updateCheckStarted = false;
 
 const APP_VERSION = typeof __NUVIO_APP_VERSION__ !== "undefined" ? __NUVIO_APP_VERSION__ : "0.0.0";
@@ -82,22 +152,27 @@ function preloadMaterialIconFont() {
   const root = document.documentElement;
   const markReady = () => root.classList.add("material-icons-ready");
   const timer = setTimeout(markReady, 3000);
-  try {
-    Promise.resolve(document.fonts?.load?.('24px "Material Icons"', "home"))
-      .then((faces) => {
-        if (Array.isArray(faces) && faces.length) {
-          clearTimeout(timer);
-          markReady();
-        }
-      })
-      .catch(() => {});
-  } catch (_) {
-    clearTimeout(timer);
-    markReady();
-  }
+  // The icon stylesheet is injected asynchronously (see REMOTE_FONT_STYLESHEETS);
+  // the @font-face only exists once it has loaded, so wait for that first.
+  materialIconsStylesheetLoaded
+    .then((loaded) => {
+      if (!loaded) {
+        return null;
+      }
+      return document.fonts?.load?.('24px "Material Icons"', "home");
+    })
+    .then((faces) => {
+      if (Array.isArray(faces) && faces.length) {
+        clearTimeout(timer);
+        markReady();
+      }
+    })
+    .catch(() => {});
 }
 
 function markBootStage(stage) {
+  vidaaStartupReport?.stage(stage);
+  markBootTiming(stage);
   const guard = globalThis.NuvioBootGuard;
   if (guard && typeof guard.stage === "function") {
     guard.stage(stage);
@@ -170,6 +245,10 @@ function formatErrorMessage(error) {
 
 function renderFatalError(error) {
   const message = formatErrorMessage(error);
+  const safeMessage = String(message || "").replace(
+    /[&<>"']/g,
+    (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]
+  );
   const guard = globalThis.NuvioBootGuard;
   if (guard && typeof guard.fail === "function" && guard.isActive?.()) {
     guard.fail(
@@ -184,16 +263,16 @@ function renderFatalError(error) {
       <div style="max-width:960px;margin:0 auto;">
         <h1 style="margin:0 0 16px;font-size:42px;">Nuvio TV failed to start</h1>
         <p style="margin:0 0 20px;font-size:20px;color:#c7d0dd;">Startup hit an error before the app UI rendered.</p>
-        <pre style="white-space:pre-wrap;word-break:break-word;background:#171b22;border:1px solid #2b3340;border-radius:12px;padding:20px;font-size:18px;line-height:1.5;">${message}</pre>
+        <pre style="white-space:pre-wrap;word-break:break-word;background:#171b22;border:1px solid #2b3340;border-radius:12px;padding:20px;font-size:18px;line-height:1.5;">${safeMessage}</pre>
       </div>
     </div>
   `;
 }
 
 function isLowEndDevice() {
-  // TV runtimes use the year/Chromium profile below. Their exposed
-  // hardwareConcurrency/deviceMemory values are often coarse and would mark
-  // otherwise modern TV generations as low-end by accident.
+  // TV runtimes use the year/Chromium profile, which also applies the narrow
+  // 1 GB RAM check. Their exposed hardwareConcurrency is often coarse and
+  // would mark otherwise modern TV generations as low-end by accident.
   if (getTvRuntimePerformanceProfile().isTvRuntime) {
     return false;
   }
@@ -243,6 +322,163 @@ function applyPerformanceMode() {
   );
 }
 
+// Every TV of a modern generation is watched after Home key presses, at the
+// cost of one 350 ms frame count per key. A TV that falls behind for two
+// windows of twelve keys loses the effect set; once the same windows, measured
+// without it, stay calm it gets it back. Each fall back in a session doubles
+// the calm stretch needed before the next try, so a TV that cannot hold the
+// effects does not flip between the two. A demoted session also retries the
+// full profile after Home input stops, because fast browsing never produces
+// the calm key windows the recovery monitor needs. Launches start from the
+// stored measurement (tvAdaptiveTier.js), which a steady session clears.
+function watchTvFramePace() {
+  const profile = getTvRuntimePerformanceProfile();
+  if (!profile.isTvRuntime || profile.isLegacyTvRuntime || readForcedTvTier() === "constrained") {
+    return;
+  }
+  setFramePaceHomeActivityProvider(() =>
+    buildHomeActivitySnapshot(HomeScreen, getHomeArtworkJobStats())
+  );
+  const FAST_BURST_KEY_GAP_MS = 380;
+  const FAST_BURST_SUPPRESS_MS = 450;
+  let lastHomeKeyAt = 0;
+  let burstSuppressUntil = 0;
+  const nowMs = () =>
+    typeof globalThis.performance?.now === "function" ? globalThis.performance.now() : Date.now();
+  const shouldSampleHomeRoute = () => Router.getCurrent() === "home";
+  const shouldSampleFramePace = () => shouldSampleHomeRoute() && nowMs() >= burstSuppressUntil;
+  const isModernTizen = profile.platform === "tizen" && !profile.isLegacyTvRuntime;
+  const pacePolicy = {
+    ...TV_FRAME_PACE_POLICY,
+    slowLostMs: isModernTizen ? 90 : TV_FRAME_PACE_POLICY.slowLostMs,
+    consecutiveSlowWindows: 2
+  };
+  let monitor = null;
+  const lowMemoryTv = isLowMemoryDevice(getDeviceMemoryGb());
+  // Only a demotion observed in this session opens an idle trial. A TV stored
+  // as measured slow across launches keeps the two-session rule (and its
+  // startup warm-up) instead of trialling the effects on every launch.
+  let demotions = 0;
+  let storedSlowSession = false;
+  let recoveryTrialTimer = null;
+
+  const clearRecoveryTrial = () => {
+    if (recoveryTrialTimer !== null) {
+      clearTimeout(recoveryTrialTimer);
+      recoveryTrialTimer = null;
+    }
+  };
+  const setTier = (tier) => {
+    setSessionTvTier(tier);
+    applyPerformanceMode();
+  };
+  const attemptRecoveryTrial = () => {
+    recoveryTrialTimer = null;
+    const screen = Router.getCurrentScreen?.() || null;
+    const retryAfterMs = Math.max(1000, Number(TV_RECOVERY_TRIAL_POLICY.retryWhenBusyMs) || 5000);
+    const canTrial =
+      !lowMemoryTv &&
+      shouldAttemptTvRecoveryTrial({
+        route: Router.getCurrent?.(),
+        hidden: Boolean(document.hidden || document.webkitHidden),
+        ambientShowing: Boolean(AmbientMode.showing),
+        trailerPlaying: isAmbientTrailerPlaying(screen),
+        loading: Boolean(screen?.isInitialHomeLoading),
+        nowMs: Date.now(),
+        lastInputAt: Number(screen?.lastHomeInputAt || 0)
+      });
+    if (!canTrial) {
+      recoveryTrialTimer = setTimeout(attemptRecoveryTrial, retryAfterMs);
+      return;
+    }
+    monitor?.stop?.();
+    setTier("full");
+    console.warn("TV retrying the full profile after idle");
+    watchFull(0);
+  };
+  const scheduleRecoveryTrial = () => {
+    clearRecoveryTrial();
+    if (lowMemoryTv || demotions <= 0) {
+      return;
+    }
+    recoveryTrialTimer = setTimeout(attemptRecoveryTrial, getRecoveryTrialDelayMs(demotions));
+  };
+  const watchFull = (warmupMs) => {
+    clearRecoveryTrial();
+    monitor = createFramePaceMonitor({
+      shouldSample: shouldSampleFramePace,
+      policy: { ...pacePolicy, warmupMs },
+      onSlow: (lostMs) => {
+        const context = recordFramePaceDemotion({
+          lostMs,
+          stats: monitor?.getStats?.(),
+          homeActivity: readHomeActivitySnapshot()
+        });
+        demotions += 1;
+        if (!storedSlowSession) {
+          storedSlowSession = true;
+          storeMeasuredTvTier({ tier: "constrained", appVersion: APP_VERSION, lostMs });
+        }
+        setTier("constrained");
+        console.warn(
+          `TV moved to the constrained profile (${Math.round(lostMs)} ms lost per key)\n${context}`
+        );
+        watchRecovery();
+      },
+      onSteady: () => clearMeasuredTvTier()
+    });
+    globalThis.__NUVIO_FRAME_PACE__ = monitor;
+  };
+  const watchRecovery = () => {
+    const recovery = createFramePaceMonitor({
+      shouldSample: shouldSampleFramePace,
+      policy: {
+        ...pacePolicy,
+        // After an in-session demotion, recovery must be able to sample the
+        // first calm presses. Startup keeps the warm-up through pacePolicy.
+        warmupMs: demotions > 0 ? 0 : pacePolicy.warmupMs,
+        slowLostMs: Infinity,
+        steadyLostMs: TV_FRAME_PACE_POLICY.recoverLostMs,
+        steadyWindows: Math.min(8, 2 * 2 ** Math.max(0, demotions - 1))
+      },
+      onSteady: () => {
+        recovery.stop();
+        clearRecoveryTrial();
+        setTier("full");
+        console.warn("TV moved back to the full profile");
+        watchFull(0);
+      }
+    });
+    monitor = recovery;
+    globalThis.__NUVIO_FRAME_PACE__ = monitor;
+    scheduleRecoveryTrial();
+  };
+  if (profile.isPerformanceConstrained) {
+    watchRecovery();
+  } else {
+    watchFull(TV_FRAME_PACE_POLICY.warmupMs);
+  }
+  document.addEventListener(
+    "keydown",
+    (event) => {
+      if (!shouldSampleHomeRoute()) {
+        return;
+      }
+      const now = nowMs();
+      const isFastRepeatOrBurst =
+        Boolean(event?.repeat) ||
+        (lastHomeKeyAt > 0 && now - lastHomeKeyAt < FAST_BURST_KEY_GAP_MS);
+      lastHomeKeyAt = now;
+      if (isFastRepeatOrBurst) {
+        burstSuppressUntil = now + FAST_BURST_SUPPRESS_MS;
+        return;
+      }
+      monitor.noteKey();
+    },
+    true
+  );
+}
+
 function isAddonRemoteMode() {
   try {
     return new URLSearchParams(window.location.search).get("addonsRemote") === "1";
@@ -251,18 +487,70 @@ function isAddonRemoteMode() {
   }
 }
 
+// How long startup routing waits for the profile-lock RPC when the cached
+// lock state says the active profile has no PIN. The RPC otherwise runs with
+// the 60 s default request timeout, so a slow TV network held the whole start
+// on it even for a single PIN-less profile.
+const PROFILE_LOCK_STATE_WAIT_MS = 2500;
+
+function hasProfilePin(pinStates, profileId) {
+  return Boolean(pinStates?.[String(profileId)] || pinStates?.[Number(profileId)]);
+}
+
+function raceWithTimeout(promise, timeoutMs) {
+  let timer = null;
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(undefined), timeoutMs);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+// The bounded wait above may route into the app before the server answers.
+// If the answer then reports a PIN on the active profile, open the picker so
+// the PIN is still required, exactly as an immediate answer would have.
+function enforceLateProfileLock(lockStatePull, profileId) {
+  void lockStatePull
+    .then((pinStates) => {
+      if (!hasProfilePin(pinStates, profileId)) return;
+      if (String(ProfileManager.getActiveProfileId()) !== String(profileId)) return;
+      if (Router.getCurrent() === "profileSelection") return;
+      console.warn("Profile lock state arrived after routing; opening the profile picker");
+      void Router.navigate(
+        "profileSelection",
+        { skipInitialProfileSync: true, profilePinEnabled: pinStates },
+        { replaceHistory: true, skipStackPush: true }
+      );
+    })
+    .catch(() => {});
+}
+
 async function shouldShowProfileSelection() {
-  const [profiles, pinStates] = await Promise.all([
-    ProfileManager.getProfiles(),
-    ProfileSyncService.pullProfileLockStates()
-  ]);
+  const profiles = await ProfileManager.getProfiles();
   const activeProfileId = ProfileManager.getActiveProfileId();
-  const activeProfileHasPin = Boolean(
-    pinStates?.[String(activeProfileId)] || pinStates?.[Number(activeProfileId)]
-  );
+  const cachedPinStates = ProfileSyncService.getCachedProfileLockStates();
+  const lockStatePull = ProfileSyncService.pullProfileLockStates();
+  // A profile the cache knows to be PIN-protected, or a TV the server has
+  // never answered, waits for the live state as before. Otherwise the pull is
+  // bounded so the network cannot delay Home; a late PIN answer is enforced by
+  // enforceLateProfileLock.
+  const waitForLiveState =
+    cachedPinStates === null || hasProfilePin(cachedPinStates, activeProfileId);
+  let pinStates;
+  let liveStateKnown = true;
+  if (waitForLiveState) {
+    pinStates = await lockStatePull;
+  } else {
+    pinStates = await raceWithTimeout(lockStatePull, PROFILE_LOCK_STATE_WAIT_MS);
+    if (pinStates === undefined) {
+      liveStateKnown = false;
+      pinStates = cachedPinStates;
+      enforceLateProfileLock(lockStatePull, activeProfileId);
+    }
+  }
+  const activeProfileHasPin = hasProfilePin(pinStates, activeProfileId);
 
   if (hasSelectedProfileThisSession) {
-    return { show: false, pinStates };
+    return { show: false, pinStates, liveStateKnown };
   }
 
   // Remember last profile: when enabled and the last used profile has no PIN,
@@ -273,10 +561,10 @@ async function shouldShowProfileSelection() {
     ProfileManager.hasEverSelectedProfile() &&
     !activeProfileHasPin
   ) {
-    return { show: false, pinStates };
+    return { show: false, pinStates, liveStateKnown };
   }
 
-  return { show: profiles.length > 1 || activeProfileHasPin, pinStates };
+  return { show: profiles.length > 1 || activeProfileHasPin, pinStates, liveStateKnown };
 }
 
 async function enterWithLastProfile({ restoreWebOsRoute = false } = {}) {
@@ -289,24 +577,34 @@ async function enterWithLastProfile({ restoreWebOsRoute = false } = {}) {
     null;
   if (activeProfile) {
     await ProfileManager.setActiveProfile(activeProfile.id);
+    // The account wins at sign-in. Start the settings pull before Home without
+    // delaying its first paint; an edit made meanwhile aborts it and is pushed.
+    void ProfileSettingsSyncService.pull(activeProfile.id).catch(() => false);
     StartupSyncService.enableProfileScopedSync();
     detailWatchedEnrichmentService.invalidateAllCache();
     await I18n.init();
     const memberAccess = MemberAccessRepository.getCachedAccess();
     ThemeManager.apply({ enforceAccess: true, access: memberAccess });
-    void MemberAccessRepository.getAccess().catch((error) => {
-      console.warn("Profile member access refresh failed", error);
-    });
     I18n.apply();
-    void preloadStreamBadgeImages().catch((error) => {
-      console.warn("Stream badge image prerender failed", error);
+    // Member access refresh is not needed for the first Home paint; on a
+    // single-core TV it competed with the catalog rows for the main thread and
+    // the network.
+    runAfterFirstHomePaint(() => {
+      void MemberAccessRepository.getAccess().catch((error) => {
+        console.warn("Profile member access refresh failed", error);
+      });
     });
   }
   const experienceRoute = activeProfile ? await resolveExperienceRoute(activeProfile.id) : "home";
-  void StartupSyncService.requestSyncNow({
-    notifyPullCompleted: ["home", "plugins"].includes(experienceRoute)
-  }).catch((error) => {
-    console.warn("Profile background sync failed", error);
+  // The startup sync fans out to about ten remote surfaces. Home paints from
+  // its local cache first and refreshes when the pull completes, so starting
+  // the pull after that paint keeps the first screen responsive.
+  runAfterFirstHomePaint(() => {
+    void StartupSyncService.requestSyncNow({
+      notifyPullCompleted: ["home", "plugins"].includes(experienceRoute)
+    }).catch((error) => {
+      console.warn("Profile background sync failed", error);
+    });
   });
   const storedResumeRoute =
     restoreWebOsRoute && typeof Router.consumeWebOsResumeRoute === "function"
@@ -338,10 +636,14 @@ async function routeAfterAuthentication() {
   const profileRoute = await shouldShowProfileSelection();
   loginTrace("authenticated route profile decision", { show: profileRoute.show === true });
   if (profileRoute.show) {
-    await Router.navigate("profileSelection", {
-      skipInitialProfileSync: true,
-      profilePinEnabled: profileRoute.pinStates
-    });
+    // Without a live answer the picker runs its own profile/lock refresh so
+    // PIN badges and PIN prompts never rely on the cached state.
+    await Router.navigate(
+      "profileSelection",
+      profileRoute.liveStateKnown
+        ? { skipInitialProfileSync: true, profilePinEnabled: profileRoute.pinStates }
+        : {}
+    );
     return;
   }
 
@@ -543,12 +845,32 @@ function setupTizenPlaybackLifecycle() {
   if (!Platform.isTizen()) return;
 
   document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") {
+      // Finish a player exit that the TV suspended before its history traversal committed.
+      void Promise.resolve(Router.resumePendingHistoryReturn()).then((resumed) => {
+        if (resumed || Router.getCurrent() !== "player") {
+          return;
+        }
+        const screen = Router.getCurrentScreen();
+        if (screen?.playerHiddenExitPending) {
+          screen.playerHiddenExitPending = false;
+          screen.clearPlayerBackNavigationGuard?.();
+          screen.navigateBackToStreamScreen?.();
+          return;
+        }
+        screen?.clearPlayerBackNavigationGuard?.();
+      });
+      return;
+    }
     if (document.visibilityState !== "hidden" || Router.getCurrent() !== "player") return;
 
     // Samsung requires hidden playback to follow the player exit path.
     // Do not consume a regular Back: it can merely dismiss an overlay and
     // leave playback running. Reuse the existing stop/progress/return path.
     const screen = Router.getCurrentScreen();
+    if (screen) {
+      screen.playerHiddenExitPending = true;
+    }
     screen?.cancelSourceLoad?.();
     screen?.navigateBackToStreamScreen?.();
   });
@@ -571,6 +893,12 @@ function setupPluginServiceLifecycle() {
   if (!Platform.isTizen() || shouldDisableTizenPluginSupport()) {
     return;
   }
+
+  // The service only serves plugins, so its watchdog probe is skipped while
+  // the player route owns the single TV core.
+  PluginServiceClient.configureLifecycleMonitor({
+    pauseProbeWhen: () => Router.getCurrent() === "player"
+  });
 
   const checkWhenForegrounded = () => {
     if (document.visibilityState === "hidden" || document.webkitHidden === true) {
@@ -605,6 +933,16 @@ function setupPluginServiceLifecycle() {
 }
 
 async function bootstrapApp() {
+  if (Platform.isVidaa()) {
+    vidaaStartupReport = installVidaaStartupReport({
+      getRoute: () => Router.getCurrent(),
+      getProfile: () => getTvRuntimePerformanceProfile()
+    });
+    installVidaaSplash({
+      getRoute: () => Router.getCurrent(),
+      onHidden: (info) => vidaaStartupReport?.splashHidden(info)
+    });
+  }
   markBootStage("Rendering application shell");
   renderAppShell();
   appShellRendered = true;
@@ -614,17 +952,24 @@ async function bootstrapApp() {
   if (shouldDisableTizenPluginSupport()) {
     markBootStage("PluginService disabled on Tizen below 6.0");
   } else {
-    markBootStage("Starting optional PluginService");
-    // The WRT bridge has already been loaded by index.html. Platform.init() is
-    // therefore the first stable point at which the service can be started.
-    // PluginService is optional: keep its watchdog/recovery loop active, but
-    // never make the application shell wait for its initial /health response.
-    void PluginServiceClient.startLifecycleMonitor().catch(() => {
-      // Health diagnostics and the lifecycle watchdog own the retry/reporting
-      // path. A failed optional service must not fail application bootstrap.
-    });
+    // PluginService is optional and only serves installed plugins. It used to
+    // be launched here, which spawned the Node process during Home render on
+    // every Tizen 6+ TV and probed it every 10 s for the whole session.
+    // PluginServiceClient now starts it, and its watchdog, the first time
+    // plugin code needs the service.
+    markBootStage("PluginService starts on first plugin use");
   }
   applyPerformanceMode();
+  watchTvFramePace();
+  startTvArtworkLazyLoader();
+  installFrameBudgetSampler();
+  markBootStage("Restoring local settings");
+  await LocalStoreBackup.hydrateMissingFromBackup();
+  // Capturing pre-existing keys is only needed once per install; keep the
+  // synchronous localStorage walk off the first-paint path.
+  runAfterFirstHomePaint(() => {
+    void LocalStoreBackup.seedFromLocalStorage();
+  });
   markBootStage("Loading language resources");
   await I18n.init();
 
@@ -653,7 +998,9 @@ async function bootstrapApp() {
   if (!getTvRuntimePerformanceProfile().isPerformanceConstrained) {
     warmStreamingLibs({ delayMs: 1400 });
   }
-  void checkForAppUpdateOnStartup();
+  runAfterFirstHomePaint(() => {
+    void checkForAppUpdateOnStartup();
+  });
 
   markBootStage("Restoring session");
   DeviceSessionRegistration.start();
@@ -669,6 +1016,8 @@ async function bootstrapApp() {
       StartupSyncService.stop();
       ProviderCredentialSyncService.cancelForegroundPull();
       void MediaServerSyncService.stop();
+      ProfileSyncService.clearCachedProfileLockStates();
+      Router.routes?.home?.resetForSignOut?.();
       hasSelectedProfileThisSession = false;
       const shouldBypassQr = Boolean(LocalStore.get(GUEST_QR_BYPASS_KEY, false));
       if (isSignedOutRouteAllowed()) {
@@ -734,7 +1083,8 @@ async function bootstrapApp() {
 
   markBootStage("Checking authentication");
   await AuthManager.bootstrap();
-  installPartyEffects();
+  // Party toasts and the party availability request can wait for Home.
+  runAfterFirstHomePaint(() => installPartyEffects());
 }
 
 async function bootstrapAddonRemoteMode() {

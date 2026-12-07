@@ -142,10 +142,7 @@ export function createPlayerScreenMethods69() {
         const seasons = this.getEpisodePanelSeasons();
         this.episodePanelSeasonIndex = clamp(seasonIndex, 0, Math.max(0, seasons.length - 1));
         this.episodePanelSeason = seasons[this.episodePanelSeasonIndex] ?? this.episodePanelSeason;
-        const firstEntry = this.getEpisodePanelEntries()[0];
-        if (firstEntry) {
-          this.episodePanelIndex = firstEntry.index;
-        }
+        this.focusEpisodePanelSeasonEntry();
         this.episodePanelFocusZone = "seasons";
         return;
       }
@@ -173,21 +170,16 @@ export function createPlayerScreenMethods69() {
       return true;
     },
     onPointerSurfaceActivate(target) {
-      if (
-        !target ||
-        this.isExternalFrameMode() ||
-        this.isDialogOpen() ||
-        this.isStartupErrorVisible() ||
-        this.isPostPlayVisible() ||
-        this.controlsVisible
-      ) {
+      if (!target || this.isExternalFrameMode() || this.isDialogOpen() || this.isStartupErrorVisible() || this.isPostPlayVisible()) {
         return false;
       }
       const video = this.container?.querySelector?.("#videoPlayer");
       if (!video || (target !== video && target?.closest?.("#videoPlayer") !== video)) {
         return false;
       }
-      this.setControlsVisible(true, { focus: true });
+      // Android TV maps Select on the video surface to Play/Pause even before the
+      // controls are shown, and togglePause() reveals them. Match that for the pointer.
+      this.togglePause();
       return true;
     },
     onPointerFocus(target) {

@@ -223,7 +223,12 @@ export function createSearchScreenMethods03() {
             }
           },
           onChanged: () => {
-            void this.refreshWatchedTitleIds().then(() => this.render());
+            void this.refreshWatchedTitleIds().then(() => {
+              if (!this.container || internals.Router?.getCurrentScreen?.() !== this) {
+                return;
+              }
+              this.render();
+            });
           }
         });
       }
@@ -281,6 +286,10 @@ export function createSearchScreenMethods03() {
           this.rememberContentFocus(fallback);
         }
       }
+    },
+    getLastSearchInputNode() {
+      const voice = this.lastSearchInputWasVoice ? this.container?.querySelector(".search-voice-btn.focusable") : null;
+      return voice || this.container?.querySelector("#searchInput.focusable") || null;
     },
     getDefaultHeaderFocusTarget() {
       return (

@@ -1,8 +1,25 @@
 import { syncPlayerPlaybackBadges } from "./playerPlaybackBadges.js";
 import { syncHtmlSubtitleClearance } from "./subtitleOverlayClearance.js";
+import { buildPlayerSlowTickStateKey, shouldRunPlayerSlowTick } from "./playerUiTickCadence.js";
 import { MediaServerScrobbleService } from "../../../data/mediaserver/mediaServerScrobbleService.js";
 /* eslint-disable no-unused-vars */
 import * as internals from "./playerScreenContext.js";
+
+// Playback progress arrives from several sources at once (native timeupdate at
+// ~4 Hz, the AVPlay time callback plus its 1 s poll, the screen heartbeat and
+// progress events). Each used to run a full UI tick. Coalesce them to one tick
+// per interval; the heartbeat still guarantees a tick every second. Issue #1208.
+const UI_TICK_MIN_INTERVAL_MS = 250;
+// Debounce delay before committing FF/RW / quick-seek previews that do not
+// commit on keyup. The initial press waits past standard ~500-600 ms TV / CEC
+// key-repeat delays so holding or multi-tapping coalesces into one seek; once
+// repeat events are firing, releasing commits much faster.
+const SEEK_PREVIEW_COMMIT_DELAY_MS = 650;
+const SEEK_PREVIEW_REPEAT_COMMIT_DELAY_MS = 250;
+
+function uiTickNow() {
+  return typeof performance !== "undefined" && typeof performance.now === "function" ? performance.now() : Date.now();
+}
 
 export function createPlayerScreenMethods32() {
   const {
@@ -20,14 +37,56 @@ export function createPlayerScreenMethods32() {
   } = internals;
 
   return {
+    requestUiTick() {
+      const now = uiTickNow();
+      const elapsed = now - Number(this.lastUiTickAt || 0);
+      if (!this.lastUiTickAt || elapsed >= UI_TICK_MIN_INTERVAL_MS) {
+        this.updateUiTick();
+        return;
+      }
+      if (this.uiTickPendingTimer != null) {
+        return;
+      }
+      // Trailing edge: the newest position is never dropped, only delayed.
+      this.uiTickPendingTimer = setTimeout(
+        () => {
+          this.uiTickPendingTimer = null;
+          this.updateUiTick();
+        },
+        Math.max(0, UI_TICK_MIN_INTERVAL_MS - elapsed)
+      );
+    },
+    cancelPendingUiTick() {
+      if (this.uiTickPendingTimer != null) {
+        clearTimeout(this.uiTickPendingTimer);
+        this.uiTickPendingTimer = null;
+      }
+    },
     updateUiTick() {
+      const tickNow = uiTickNow();
+      this.lastUiTickAt = tickNow;
+      this.cancelPendingUiTick?.();
+      const slowTickStateKey = buildPlayerSlowTickStateKey(this);
+      const runSlowTick = shouldRunPlayerSlowTick({
+        now: tickNow,
+        lastSlowTickAt: this.lastSlowUiTickAt,
+        stateKey: slowTickStateKey,
+        lastStateKey: this.lastSlowUiTickStateKey
+      });
+      if (runSlowTick) {
+        this.lastSlowUiTickAt = tickNow;
+        this.lastSlowUiTickStateKey = slowTickStateKey;
+      }
       if (this.playerRouteActive) MediaServerScrobbleService.update(this.buildScrobbleContext());
       if (this.isExternalFrameMode()) {
         return;
       }
+      this.syncHdrPresentation?.();
+      this.syncChaptersPanelHighlight?.();
       this.syncStartupGateAndParentalGuide?.();
       if (
-        PlayerSettingsStore.get().skipIntroEnabled &&
+        runSlowTick &&
+        (PlayerSettingsStore.get().skipIntroEnabled || PlayerSettingsStore.get().chaptersEnabled === true) &&
         !this.chapterSkipIntervalsLoaded &&
         !this.chaptersFetchInFlight &&
         this.hasPresentedPlaybackFrame &&
@@ -37,7 +96,9 @@ export function createPlayerScreenMethods32() {
         this.chapterSkipIntervalsRetryAt = Date.now() + 5000;
         void this.refreshChapterSkipIntervals?.();
       }
-      syncPlayerPlaybackBadges(this, PlayerController, renderPlayerImageBadgeChip, getTrackLanguageLabel);
+      if (runSlowTick) {
+        syncPlayerPlaybackBadges(this, PlayerController, renderPlayerImageBadgeChip, getTrackLanguageLabel);
+      }
       const isLivePlayback = this.isLivePlayback();
       const watchedMs = this.liveWatchClock.update(
         isLivePlayback,
@@ -46,15 +107,19 @@ export function createPlayerScreenMethods32() {
       this.uiRefs?.progressShell?.classList.toggle("hidden", isLivePlayback);
       if (isLivePlayback && this.seekPreviewSeconds != null) this.cancelSeekPreview();
       if (isLivePlayback && this.controlFocusZone === "progress") this.focusFirstControl();
-      this.ensureNextEpisodeStreamsPrefetch();
-      this.shouldShowNextEpisodeCard();
-      void this.refreshLoadingOverlayProgress();
+      if (runSlowTick) {
+        this.ensureNextEpisodeStreamsPrefetch();
+        this.shouldShowNextEpisodeCard();
+        void this.refreshLoadingOverlayProgress();
+      }
       const current = this.getPlaybackCurrentSeconds();
       this.updateActiveSkipInterval(current);
       this.updateSkipIntroCountdown(Date.now());
       const displayCurrent = this.getPlaybackDisplayCurrentSeconds();
       const duration = this.getPlaybackDisplayDurationSeconds();
-      this.evaluatePostPlayRecommendation();
+      if (runSlowTick) {
+        this.evaluatePostPlayRecommendation();
+      }
       const uiRefs = this.uiRefs || {};
       const uiState = this.lastUiTickState || (this.lastUiTickState = {});
       const progressBuffered = uiRefs.progressBuffered;
@@ -77,7 +142,9 @@ export function createPlayerScreenMethods32() {
       this.renderSkipIntroButton();
       this.syncPlayerOverlayLayoutState();
       this.renderBitmapSubtitleAtCurrentTime();
-      this.maybeAutoplayNextEpisode();
+      if (runSlowTick) {
+        this.maybeAutoplayNextEpisode();
+      }
 
       const clock = uiRefs.clock;
       if (clock) {
@@ -132,7 +199,9 @@ export function createPlayerScreenMethods32() {
       }
 
       this.syncPauseOverlayState();
-      this.renderNextEpisodeCard();
+      if (runSlowTick) {
+        this.renderNextEpisodeCard();
+      }
       syncHtmlSubtitleClearance(this);
 
       if (this.seekOverlayVisible && this.seekPreviewSeconds == null) {
@@ -152,6 +221,8 @@ export function createPlayerScreenMethods32() {
       const duration = this.getPlaybackDisplayDurationSeconds();
       const position = this.seekPreviewSeconds != null ? Number(this.seekPreviewSeconds) : this.getPlaybackDisplayCurrentSeconds();
       const progress = duration > 0 ? clamp(position / duration, 0, 1) : 0;
+      this.renderPlayerChapterMarks?.();
+      this.syncPlayerChapterTitle?.(position);
       const progressFill = uiRefs.progressFill;
       if (progressFill) {
         const nextWidth = `${Math.round(progress * 10000) / 100}%`;
@@ -247,16 +318,19 @@ export function createPlayerScreenMethods32() {
         clearTimeout(this.seekCommitTimer);
         this.seekCommitTimer = null;
       } else {
-        this.scheduleSeekPreviewCommit();
+        this.scheduleSeekPreviewCommit(isRepeat ? SEEK_PREVIEW_REPEAT_COMMIT_DELAY_MS : SEEK_PREVIEW_COMMIT_DELAY_MS);
       }
     },
-    scheduleSeekPreviewCommit() {
+    scheduleSeekPreviewCommit(delayMs = SEEK_PREVIEW_COMMIT_DELAY_MS) {
       if (this.seekCommitTimer) {
         clearTimeout(this.seekCommitTimer);
       }
+      const numericDelayMs = delayMs === null || delayMs === "" || typeof delayMs === "boolean" ? Number.NaN : Number(delayMs);
+      const normalizedDelayMs = Number.isFinite(numericDelayMs) && numericDelayMs >= 0 ? numericDelayMs : SEEK_PREVIEW_COMMIT_DELAY_MS;
       this.seekCommitTimer = setTimeout(() => {
+        this.seekCommitTimer = null;
         this.commitSeekPreview();
-      }, 1000);
+      }, normalizedDelayMs);
     },
     commitSeekPreview() {
       if (this.isLivePlayback()) {
@@ -272,7 +346,10 @@ export function createPlayerScreenMethods32() {
       // Keep the preview target instead of dropping a released-key command.
       if (this.seekPreviewSeconds != null && PlayerController.avplaySeekInFlight) {
         clearTimeout(this.seekCommitTimer);
-        this.seekCommitTimer = setTimeout(() => this.commitSeekPreview(), 100);
+        this.seekCommitTimer = setTimeout(() => {
+          this.seekCommitTimer = null;
+          this.commitSeekPreview();
+        }, 100);
         return;
       }
 
@@ -361,7 +438,17 @@ export function createPlayerScreenMethods32() {
     togglePauseLocally({ focusControls = true, preserveProgressFocus = false } = {}) {
       if (this.getPlaybackControlPaused()) {
         this.dismissPauseOverlay();
-        PlayerController.resume();
+        const resumed = PlayerController.resume();
+        if (resumed === false) {
+          this.paused = !this.tizenAvPlayConnectionRetryTimer;
+          this.updateMediaSessionPlaybackState();
+          this.setControlsVisible(true, { focus: focusControls && !preserveProgressFocus });
+          if (preserveProgressFocus) {
+            this.controlFocusZone = "progress";
+          }
+          this.renderControlButtons();
+          return;
+        }
         this.paused = false;
         this.updateMediaSessionPlaybackState();
         this.setControlsVisible(true, { focus: false });

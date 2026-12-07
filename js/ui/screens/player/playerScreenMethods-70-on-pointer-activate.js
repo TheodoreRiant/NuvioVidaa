@@ -25,7 +25,12 @@ export function createPlayerScreenMethods70() {
 
       const errorAction = target.closest?.("[data-player-error-action]");
       if (errorAction && this.isStartupErrorVisible()) {
-        if (String(errorAction.dataset.playerErrorAction || "") === "back") {
+        const action = String(errorAction.dataset.playerErrorAction || "");
+        if (action === "playWithoutAudio") {
+          await this.playCurrentStreamWithoutAudio?.();
+          return true;
+        }
+        if (action === "back") {
           this.navigateBackToStreamScreen();
           return true;
         }
@@ -65,6 +70,20 @@ export function createPlayerScreenMethods70() {
       const sourcesNode = target.closest?.("[data-sources-zone]");
       if (sourcesNode && this.sourcesPanelVisible) {
         await this.activateSourcesFocus();
+        return true;
+      }
+
+      const chaptersNode = target.closest?.("[data-chapters-action], [data-chapters-index]");
+      if (chaptersNode && this.chaptersPanelVisible) {
+        if (String(chaptersNode.dataset.chaptersAction || "") === "close") {
+          this.closeChaptersPanel();
+          return true;
+        }
+        const chapterIndex = Number(chaptersNode.dataset.chaptersIndex);
+        if (Number.isFinite(chapterIndex)) {
+          this.chaptersFocusIndex = chapterIndex;
+          this.activateChaptersFocus();
+        }
         return true;
       }
 
@@ -181,6 +200,7 @@ export function createPlayerScreenMethods70() {
         (!this.controlsVisible && this.isNextEpisodeCardVisible()) ||
         this.partyPanelVisible ||
         this.sourcesPanelVisible ||
+        this.chaptersPanelVisible ||
         this.subtitleTimingDialogVisible ||
         this.subtitleDelayOverlayVisible ||
         this.subtitleDialogVisible ||
@@ -193,9 +213,19 @@ export function createPlayerScreenMethods70() {
       );
     },
     consumeBackRequest() {
+      // Back is routed here by the focus engine, never to onKeyDown.
+      if (this.streamInfoVisible) {
+        this.closeStreamInfo();
+        return true;
+      }
+      if (this.chaptersPanelVisible) {
+        this.closeChaptersPanel();
+        return true;
+      }
       if (this.isStartupErrorVisible()) {
-        if (this.navigateBackToStreamScreen()) {
-          return true;
+        const backResult = this.navigateBackToStreamScreen();
+        if (backResult) {
+          return backResult;
         }
         Router.back();
         return true;

@@ -1,11 +1,13 @@
 import { browserAdapter } from "./adapters/browserAdapter.js";
 import { webosAdapter } from "./adapters/webosAdapter.js";
 import { tizenAdapter } from "./adapters/tizenAdapter.js";
+import { vidaaAdapter } from "./adapters/vidaaAdapter.js";
 
 const ADAPTERS = {
   browser: browserAdapter,
   webos: webosAdapter,
-  tizen: tizenAdapter
+  tizen: tizenAdapter,
+  vidaa: vidaaAdapter
 };
 
 let cachedWebOsMajorVersion = null;
@@ -18,17 +20,17 @@ function parseWebOsMajorVersion() {
   ].filter(Boolean);
 
   const patterns = [
-    /web0s\.tv[\s/-]?(\d{1,2})/i,
-    /webos\.tv[\s/-]?(\d{1,2})/i,
-    /web0s[\s/-]?(\d{1,2})/i,
-    /webos[\s/-]?(\d{1,2})/i,
-    /chromium\/(\d{2,3})/i,
-    /chrome\/(\d{2,3})/i
+    { regex: /web0s\.tv[\s/-]?(\d{1,2})/i, isChromium: false },
+    { regex: /webos\.tv[\s/-]?(\d{1,2})/i, isChromium: false },
+    { regex: /web0s[\s/-]?(\d{1,2})/i, isChromium: false },
+    { regex: /webos[\s/-]?(\d{1,2})/i, isChromium: false },
+    { regex: /chromium\/(\d{2,3})/i, isChromium: true },
+    { regex: /chrome\/(\d{2,3})/i, isChromium: true }
   ];
 
   for (const candidate of candidates) {
-    for (const pattern of patterns) {
-      const match = candidate.match(pattern);
+    for (const { regex, isChromium } of patterns) {
+      const match = candidate.match(regex);
       if (!match) {
         continue;
       }
@@ -36,14 +38,14 @@ function parseWebOsMajorVersion() {
       if (!Number.isFinite(value) || value <= 0) {
         continue;
       }
-      if (/chrom(e|ium)\//i.test(pattern.source)) {
-        if (value <= 53) return 3;
-        if (value <= 68) return 4;
-        if (value <= 79) return 5;
-        if (value <= 87) return 6;
-        if (value <= 94) return 22;
-        if (value <= 108) return 23;
-        if (value <= 120) return 24;
+      if (isChromium) {
+        if (value <= 38) return 3;
+        if (value <= 53) return 4;
+        if (value <= 68) return 5;
+        if (value <= 79) return 6;
+        if (value <= 87) return 22;
+        if (value <= 94) return 23;
+        if (value <= 108) return 24;
         return 25;
       }
       return value;
@@ -63,7 +65,18 @@ function detectPlatformName() {
   if (searchParams.includes("wrapper=tizen")) {
     return "tizen";
   }
+  if (searchParams.includes("wrapper=vidaa")) {
+    return "vidaa";
+  }
   const userAgent = String(globalThis.navigator?.userAgent || "").toLowerCase();
+  // Some Hisense VIDAA runtimes report e.g. "... VIDAA/6.0(Hisense;SmartTV;...)",
+  // but the VIDAA browser seen on a 2024+ set reports only
+  // "... Chrome/111.0.0.0 PageReader/6.1.20 ...". The hosted VIDAA package
+  // therefore forces __NUVIO_PLATFORM__ = "vidaa"; this check is a fallback.
+  // Match on "vidaa" only: Hisense also ships Android/Google TV models.
+  if (userAgent.includes("vidaa")) {
+    return "vidaa";
+  }
   if (globalThis.webOS || globalThis.PalmSystem || globalThis.webOSSystem) {
     return "webos";
   }
@@ -124,8 +137,18 @@ export const Platform = {
     return this.getName() === "tizen";
   },
 
+  isVidaa() {
+    return this.getName() === "vidaa";
+  },
+
   isBrowser() {
     return this.getName() === "browser";
+  },
+
+  // TVs driven by an on-screen cursor: the LG Magic Remote, and the VIDAA
+  // browser, which moves a cursor with the remote and clicks on OK.
+  hasPointerRemote() {
+    return this.isWebOS() || this.isVidaa();
   },
 
   exitApp() {

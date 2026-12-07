@@ -1,5 +1,8 @@
+/* global __NUVIO_APP_VERSION__ */
 import { Platform } from "./index.js";
+import { readForcedTvTier, readMeasuredTvTier } from "./tvAdaptiveTier.js";
 import { TizenCapabilities } from "./tizen/tizenCapabilities.js";
+import { getDeviceMemoryGb, isLowMemoryDevice } from "./tvPerformancePolicy.js";
 
 // The first common TV generation with a modern Chromium baseline is Samsung
 // Tizen 6.5 / Chromium M85 (2022) and LG webOS TV 22 / Chromium M87 (2022).
@@ -18,6 +21,15 @@ const WEBOS_RELEASE_YEARS = Object.freeze({
   6: 2021
 });
 let cachedProfile = null;
+// Set by the frame-pace watcher in app.js while the app runs: "full" when the
+// TV showed headroom, "constrained" when it fell behind. It overrides the
+// stored measurement and the RAM rule, never the generation rule.
+let sessionTier = null;
+
+export function setSessionTvTier(tier) {
+  sessionTier = tier === "full" || tier === "constrained" ? tier : null;
+  cachedProfile = null;
+}
 
 function parseVersionParts(value) {
   const match = String(value || "")
@@ -117,7 +129,9 @@ export function getTvRuntimePerformanceProfile({ forceRefresh = false } = {}) {
 
   const isWebOS = Platform.isWebOS();
   const isTizen = Platform.isTizen();
-  const isTvRuntime = isWebOS || isTizen;
+  // VIDAA exposes no firmware year; its profile relies on the Chromium version.
+  const isVidaa = Platform.isVidaa();
+  const isTvRuntime = isWebOS || isTizen || isVidaa;
   let chromiumMajorVersion = readChromiumMajorVersion();
   if (!isTvRuntime) {
     cachedProfile = Object.freeze({
@@ -149,23 +163,62 @@ export function getTvRuntimePerformanceProfile({ forceRefresh = false } = {}) {
   const isLegacyByYear = tvYearKnown && tvYear < modernTvYear;
   const isLegacyByChromium = chromiumVersionKnown && chromiumMajorVersion < modernChromiumMajor;
   const isUnidentifiedRuntime = !tvYearKnown && !chromiumVersionKnown;
-  const isLegacyTvRuntime = isLegacyByYear || isLegacyByChromium || isUnidentifiedRuntime;
+  // VIDAA pairs a recent Chromium with low-power ARM SoCs: a 43A60LEVS
+  // (MTK9603, Chromium 111) spent 17.9 s of its first ~24 s in long tasks
+  // with the modern profile, so VIDAA always uses the constrained profile.
+  const isLegacyTvRuntime =
+    isVidaa || isLegacyByYear || isLegacyByChromium || isUnidentifiedRuntime;
+  // RAM decides before the generation does: a 2022+ set with 1 GB cannot
+  // sustain the modern effect set either. Keep the check narrow (memory only),
+  // because hardwareConcurrency would flag almost every TV.
+  const lowMemoryTv = isLowMemoryDevice(getDeviceMemoryGb());
+  // What the TV was measured to deliver decides after its generation does:
+  // see tvAdaptiveTier.js. The forced tier is a test hook; "full" only drops
+  // the generation and RAM rules, so a slow set is still measured and moved back.
+  const forcedTier = readForcedTvTier();
+  const appVersion = typeof __NUVIO_APP_VERSION__ !== "undefined" ? __NUVIO_APP_VERSION__ : "0.0.0";
+  const isMeasuredSlow =
+    sessionTier === "constrained" ||
+    (sessionTier !== "full" && readMeasuredTvTier(appVersion) === "constrained");
+  const legacyRuntime = forcedTier === "full" ? false : isLegacyTvRuntime;
 
   cachedProfile = Object.freeze({
     isTvRuntime: true,
-    platform: isWebOS ? "webos" : "tizen",
+    platform: isWebOS ? "webos" : isVidaa ? "vidaa" : "tizen",
     tvYear,
     chromiumMajorVersion,
     tvYearKnown,
     chromiumVersionKnown,
-    isLegacyTvRuntime,
-    isPerformanceConstrained: Boolean(isLegacyTvRuntime)
+    isLegacyTvRuntime: legacyRuntime,
+    isMeasuredSlow,
+    isPerformanceConstrained: Boolean(
+      forcedTier === "constrained" ||
+      legacyRuntime ||
+      (lowMemoryTv && forcedTier !== "full" && sessionTier !== "full") ||
+      isMeasuredSlow
+    )
   });
   return cachedProfile;
 }
 
 export function resetTvRuntimePerformanceProfile() {
   cachedProfile = null;
+}
+
+/**
+ * Device pixels per CSS pixel for the panel actually being painted.
+ *
+ * webOS reports devicePixelRatio 2 on 1080p sets whose CSS viewport is already
+ * 1920 wide, so the reported value would quadruple every decode for no visible
+ * gain. Comparing the screen to the viewport gives 1 there and still gives 2 on
+ * a 4K panel that lays the app out at 1920.
+ */
+export function getTvArtworkPixelRatio() {
+  const viewportWidth = Number(globalThis.innerWidth) || 0;
+  const screenWidth = Number(globalThis.screen?.width) || 0;
+  const measured = viewportWidth > 0 && screenWidth > 0 ? screenWidth / viewportWidth : 1;
+  const reported = Number(globalThis.devicePixelRatio) || 1;
+  return Math.min(Math.max(Math.min(measured, reported), 1), 2);
 }
 
 // Android keeps the current hero scene alive while the next artwork is being

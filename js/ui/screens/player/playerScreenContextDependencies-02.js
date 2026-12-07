@@ -1,3 +1,4 @@
+import * as SubtitleAppearance from "../../../core/player/subtitleAppearance.js";
 import { MAX_PAUSE_OVERLAY_CAST } from "./playerScreenHelpers-02-language-code-aliases.js";
 
 import { UNSUPPORTED_EMBEDDED_SUBTITLE_CODECS } from "./playerScreenHelpers-02-language-code-aliases.js";
@@ -85,6 +86,7 @@ import { getSubRipSubtitleCodecValue } from "./playerScreenHelpers-04-format-sub
 import { isSubRipSubtitleTrack } from "./playerScreenHelpers-04-format-subtitle-codec-label.js";
 
 import { getBitmapSubtitleFormatLabel } from "./playerScreenHelpers-04-format-subtitle-codec-label.js";
+import { getSubtitleFormatBadge, getAddonSubtitleFormatBadge } from "./playerScreenHelpers-04-format-subtitle-codec-label.js";
 
 import { getBitmapSubtitleSupportState } from "./playerScreenHelpers-04-format-subtitle-codec-label.js";
 
@@ -295,6 +297,7 @@ import { resolveUrl } from "./playerScreenHelpers-12-build-skip-interval-label.j
 import { uniqueNonEmptyValues } from "./playerScreenHelpers-12-build-skip-interval-label.js";
 
 export {
+  SubtitleAppearance,
   MAX_PAUSE_OVERLAY_CAST,
   UNSUPPORTED_EMBEDDED_SUBTITLE_CODECS,
   UNSUPPORTED_EMBEDDED_SUBTITLE_CODEC_PATTERNS,
@@ -339,6 +342,8 @@ export {
   getSubRipSubtitleCodecValue,
   isSubRipSubtitleTrack,
   getBitmapSubtitleFormatLabel,
+  getSubtitleFormatBadge,
+  getAddonSubtitleFormatBadge,
   getBitmapSubtitleSupportState,
   getTx3gSubtitleSupportState,
   getEmbeddedSubtitleSupportState,

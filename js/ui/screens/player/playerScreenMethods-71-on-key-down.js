@@ -1,4 +1,5 @@
 import { isStreamInfoKey } from "./streamInfoOverlay.js";
+import { shouldExitPostPlayOnLongBack } from "../../../core/player/postPlayBackPolicy.js";
 /* eslint-disable no-unused-vars */
 import * as internals from "./playerScreenContext.js";
 
@@ -7,12 +8,38 @@ export function createPlayerScreenMethods71() {
 
   return {
     async onKeyDown(event) {
+      if (this.episodeOptionsDialogVisible) {
+        return;
+      }
       const keyCode = Number(event?.keyCode || 0);
       const isBackKey = isBackEvent(event);
       if (this.isStartupErrorVisible()) {
         event?.preventDefault?.();
         event?.stopPropagation?.();
-        if (isBackKey || isSelectKeyCode(keyCode) || keyCode === 66) {
+        if (isBackKey) {
+          if (!this.navigateBackToStreamScreen()) {
+            Router.back();
+          }
+          return;
+        }
+        const actions = this.startupErrorActions?.() || ["back"];
+        if (keyCode === 38 || keyCode === 40 || keyCode === 37 || keyCode === 39) {
+          const delta = keyCode === 38 || keyCode === 37 ? -1 : 1;
+          const current = Number(this.startupErrorFocusIndex || 0);
+          this.startupErrorFocusIndex = (current + delta + actions.length) % actions.length;
+          this.focusStartupErrorButton?.();
+          return;
+        }
+        if (isSelectKeyCode(keyCode) || keyCode === 66) {
+          const index = Math.min(
+            Math.max(0, Number(this.startupErrorFocusIndex || 0)),
+            Math.max(0, actions.length - 1)
+          );
+          const action = actions[index] || "back";
+          if (action === "playWithoutAudio") {
+            void this.playCurrentStreamWithoutAudio?.();
+            return;
+          }
           if (!this.navigateBackToStreamScreen()) {
             Router.back();
           }
@@ -32,10 +59,36 @@ export function createPlayerScreenMethods71() {
         this.showStreamInfo();
         return;
       }
+      if (this.chaptersPanelVisible) {
+        if (this.handleChaptersPanelKey(event)) {
+          return;
+        }
+        if (!isBackKey) {
+          event?.preventDefault?.();
+          event?.stopPropagation?.();
+          return;
+        }
+      }
       if (isBackKey) {
         event?.preventDefault?.();
         event?.stopPropagation?.();
         event?.stopImmediatePropagation?.();
+        if (
+          shouldExitPostPlayOnLongBack({
+            postPlayVisible: this.isPostPlayVisible?.() === true,
+            isBack: true,
+            repeat: Boolean(event?.repeat),
+            modalOpen: Boolean(this.postPlayManualDialogVisible || this.postPlaySynopsisVisible)
+          })
+        ) {
+          this.postPlayNaturalEndPending = false;
+          this.postPlayPlaybackEnded = false;
+          this.postPlayRecommendationController?.stop?.();
+          if (!this.navigateBackToStreamScreen()) {
+            Router.back();
+          }
+          return;
+        }
         this.consumeBackRequest();
         return;
       }

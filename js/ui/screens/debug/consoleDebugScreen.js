@@ -1,8 +1,11 @@
 import { I18n } from "../../../i18n/index.js";
+import { focusWithoutScroll } from "../../navigation/focusWithoutScroll.js";
 import {
   getConsoleDebugEvents,
   subscribeToConsoleDebugEvents
 } from "../../../core/diagnostics/consoleDebugBuffer.js";
+import { formatBootTimingSummary } from "../../../core/diagnostics/bootTiming.js";
+import { getFramePaceStatsView } from "../../../core/diagnostics/framePaceDiagnostics.js";
 import { Platform } from "../../../platform/index.js";
 import { PluginServiceClient } from "../../../platform/pluginServiceClient.js";
 import { Router } from "../../navigation/routerState.js";
@@ -39,14 +42,7 @@ function isTizenSubtitleDiagnosticsEnabled() {
 }
 
 function focusNode(node) {
-  if (!node || typeof node.focus !== "function") {
-    return;
-  }
-  try {
-    node.focus({ preventScroll: true });
-  } catch (_) {
-    node.focus();
-  }
+  focusWithoutScroll(node);
 }
 
 function scrollIndicatorMarkup() {
@@ -156,6 +152,7 @@ export const ConsoleDebugScreen = {
   async render({ stickToBottom = false } = {}) {
     const previousScrollTop = Number(this.getLogList()?.scrollTop || this.logScrollTop || 0);
     const events = getConsoleDebugEvents();
+    const framePaceView = getFramePaceStatsView();
     this.container.innerHTML = `
       <div class="debug-console-shell">
         <header class="debug-console-header">
@@ -166,6 +163,11 @@ export const ConsoleDebugScreen = {
           <div class="debug-console-heading">
             <h1>${escapeHtml(t("about_debug_console_title", {}, "Console debug"))}</h1>
             <p>${escapeHtml(t("debug_console_subtitle", {}, "Last warnings and errors captured from this app session"))}</p>
+            ${
+              formatBootTimingSummary()
+                ? `<p class="debug-console-boot-timing">${escapeHtml(`Boot timing: ${formatBootTimingSummary()}`)}</p>`
+                : ""
+            }
             ${
               Platform.isTizen()
                 ? `<button class="debug-console-capture focusable" data-focus-key="diagnostics" data-action="toggle-tizen-diagnostics" aria-pressed="${isTizenSubtitleDiagnosticsEnabled() ? "true" : "false"}">
@@ -187,6 +189,11 @@ export const ConsoleDebugScreen = {
           </div>
           <div class="debug-console-count">${escapeHtml(eventCountLabel(events.length))}</div>
         </header>
+        ${
+          framePaceView
+            ? `<pre class="debug-console-frame-pace" aria-label="Frame pace diagnostics">${escapeHtml(framePaceView)}</pre>`
+            : ""
+        }
         <section class="debug-console-log-frame">
           ${scrollIndicatorMarkup()}
           <div class="debug-console-scroll-rail" aria-hidden="true">

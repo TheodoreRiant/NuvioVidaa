@@ -23,6 +23,10 @@ export function createPlayerScreenMethods55() {
         return;
       }
       const startupSelection = Boolean(this.startupSubtitlePreferenceApplying);
+      // Android scopes: a restored series preference is checked first (SELECTED_THEN_SEARCH),
+      // an automatic start-up pick is weighed with its same-language peers (STARTUP_SEARCH),
+      // and a manual pick is only synced (SELECTED_ONLY).
+      const autoSyncScope = this.startupSubtitleRestoring ? "restored" : startupSelection ? "startup" : "selected";
       const subtitleId = subtitle.id || subtitle.url || `subtitle-${subtitleIndex}`;
       const isCurrentSelection = () => Number(selectionToken) === Number(this.subtitleSelectionToken);
       if (!isCurrentSelection()) {
@@ -35,7 +39,7 @@ export function createPlayerScreenMethods55() {
           if (await this.applyTvHtmlAddonSubtitle(subtitle, subtitleIndex, selectionToken)) {
             this.maybeRunAutomaticSubtitleSync(subtitle, {
               source: this.currentAddonSubtitleSource,
-              startup: startupSelection
+              scope: autoSyncScope
             });
             return;
           }
@@ -142,6 +146,10 @@ export function createPlayerScreenMethods55() {
         });
       }
 
+      // Don't allocate a blob for a selection that is already superseded.
+      if (!isCurrentSelection()) {
+        return;
+      }
       let resolvedSubtitleUrl = "";
       if (detectedAss) {
         if (!assFallbackVtt) {
@@ -158,7 +166,7 @@ export function createPlayerScreenMethods55() {
       } else {
         resolvedSubtitleUrl = subtitle.url;
       }
-      if (!isCurrentSelection() || !resolvedSubtitleUrl) {
+      if (!resolvedSubtitleUrl) {
         return;
       }
 
@@ -251,10 +259,13 @@ export function createPlayerScreenMethods55() {
       return `
                 <div class="player-dialog-item focusable${item.selected ? " selected" : ""}${item.disabled ? " disabled" : ""}" role="radio" aria-checked="${item.selected ? "true" : "false"}" data-subtitle-rail="options" data-subtitle-index="${index}" data-subtitle-key="${escapeAttribute(optionKey)}" aria-disabled="${item.disabled ? "true" : "false"}">
                   <div class="player-subtitle-option-copy">
-                    <span class="player-subtitle-source-chip">${escapeHtml(item.sourceLabel || "")}</span>
+                    <div class="player-subtitle-option-source-row">
+                      <span class="player-subtitle-source-chip">${escapeHtml(item.sourceLabel || "")}</span>
+                      ${autoSyncedChip}
+                    </div>
                     <div class="player-subtitle-option-title-row">
                       <div class="player-dialog-item-main">${escapeHtml(item.title || "")}</div>
-                      ${autoSyncedChip}
+                      ${item.formatBadge ? `<span class="player-subtitle-format-badge">${escapeHtml(item.formatBadge)}</span>` : ""}
                     </div>
                     ${item.meta ? `<div class="player-dialog-item-sub">${escapeHtml(item.meta)}</div>` : ""}
                   </div>

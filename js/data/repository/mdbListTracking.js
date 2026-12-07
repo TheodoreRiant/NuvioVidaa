@@ -18,13 +18,18 @@ import {
   decodeMdbDropped,
   decodeMdbJournal,
   decodeMdbHistoryReceipt,
+  decodeMdbUserRatings,
+  mdbRatingFailures,
   mdbTrackingPages
 } from "./mdbListTrackingCodec.js";
+import { TraktSettingsStore } from "../local/traktSettingsStore.js";
 import { normalizeMdbSnapshot, projectMdbTracking } from "./mdbListTrackingProjection.js";
+import { MdbListEpisodeMappingService } from "./mdbListEpisodeMappingService.js";
 
 const PLAYBACK_KEY = "mdbListTrackingPlayback";
 const KEY = "mdbListTracking",
-  TTL = 15 * 60 * 1000;
+  TTL = 15 * 60 * 1000,
+  SNAPSHOT_SCHEMA = 2;
 const queues = new Map(),
   refreshes = new Map(),
   retries = new Map();
@@ -43,7 +48,7 @@ const scopeKey = (scope) =>
 function read(scope) {
   const identity = cacheIdentity(scope);
   if (cachedRead?.identity === identity) return cachedRead.snapshot;
-  const cached = LocalStore.get(KEY, {})?.[scope.profileId];
+  const cached = unpackSnapshot(LocalStore.get(KEY, {})?.[scope.profileId]);
   let snapshot =
     validSnapshot(cached) &&
     cached.generation === scope.generation &&
@@ -60,7 +65,7 @@ function read(scope) {
           initialized: false,
           invalidated: false
         };
-  const sidecar = LocalStore.get(PLAYBACK_KEY, {})?.[scope.profileId];
+  const sidecar = unpackPlayback(LocalStore.get(PLAYBACK_KEY, {})?.[scope.profileId]);
   if (
     snapshot.storageRevision &&
     sidecar?.storageRevision === snapshot.storageRevision &&
@@ -105,6 +110,58 @@ function validSnapshot(snapshot) {
   }
 }
 
+// Persist one media record per title instead of copying it into every watched
+// episode. A large history otherwise exceeds the webOS localStorage quota.
+function mediaKey(row) {
+  return `${row.type === "movie" ? "movie" : "show"}:${mdbContentId(row.media.ids)}`;
+}
+function packRows(rows, media) {
+  return rows.map((row) => {
+    const { media: rowMedia, ...rest } = row,
+      key = mediaKey(row);
+    media[key] ||= rowMedia;
+    return { ...rest, mediaKey: key };
+  });
+}
+function unpackRows(rows, media) {
+  return (rows || []).map(({ mediaKey, ...row }) => ({ ...row, media: media?.[mediaKey] }));
+}
+function packSnapshot(snapshot) {
+  const media = {};
+  return {
+    ...snapshot,
+    schemaVersion: SNAPSHOT_SCHEMA,
+    media,
+    watched: packRows(snapshot.watched, media),
+    playback: packRows(snapshot.playback, media)
+  };
+}
+function unpackSnapshot(snapshot) {
+  if (!snapshot || snapshot.schemaVersion !== SNAPSHOT_SCHEMA) return snapshot;
+  const { media, ...rest } = snapshot;
+  return {
+    ...rest,
+    schemaVersion: 1,
+    watched: unpackRows(snapshot.watched, media),
+    playback: unpackRows(snapshot.playback, media)
+  };
+}
+function packPlayback(snapshot) {
+  const media = {};
+  return {
+    schemaVersion: SNAPSHOT_SCHEMA,
+    generation: snapshot.generation,
+    accountId: snapshot.accountId,
+    storageRevision: snapshot.storageRevision,
+    media,
+    playback: packRows(snapshot.playback, media)
+  };
+}
+function unpackPlayback(sidecar) {
+  if (!sidecar || sidecar.schemaVersion !== SNAPSHOT_SCHEMA) return sidecar;
+  const { media, ...rest } = sidecar;
+  return { ...rest, playback: unpackRows(sidecar.playback, media) };
+}
 function cacheIdentity(scope) {
   return `${scopeKey(scope)}:${LocalStore.revision(KEY)}:${LocalStore.revision(PLAYBACK_KEY)}:${MdbListAccount.user(scope.profileId)?.id}`;
 }
@@ -123,15 +180,19 @@ function save(scope, snapshot) {
     previous.storageRevision &&
     Object.keys(snapshot).every((key) => key === "playback" || snapshot[key] === previous[key]);
   if (playbackOnly) {
-    setSnapshotMap(PLAYBACK_KEY, scope.profileId, {
-      generation: scope.generation,
-      accountId: snapshot.accountId,
-      storageRevision: previous.storageRevision,
-      playback: snapshot.playback
-    });
+    setSnapshotMap(
+      PLAYBACK_KEY,
+      scope.profileId,
+      packPlayback({
+        generation: scope.generation,
+        accountId: snapshot.accountId,
+        storageRevision: previous.storageRevision,
+        playback: snapshot.playback
+      })
+    );
   } else {
     snapshot = { ...snapshot, storageRevision: `${Date.now()}:${Math.random()}` };
-    setSnapshotMap(KEY, scope.profileId, snapshot);
+    setSnapshotMap(KEY, scope.profileId, packSnapshot(snapshot));
   }
   cachedRead = { identity: cacheIdentity(scope), snapshot };
 }
@@ -161,7 +222,11 @@ function changed(previous, next, pattern) {
     (key) => pattern.test(key) && previous[key] !== next[key]
   );
 }
-async function synchronize(scope, previous) {
+// Android MdbListSyncRepository ratingsEnabled: ratings sync only while MDBList is the rating source.
+function ratingsEnabled() {
+  return TraktSettingsStore.get().ratingSource === "mdblist";
+}
+async function synchronize(scope, previous, includeRatings = ratingsEnabled()) {
   const request = api(scope),
     activities = decodeMdbActivities((await request("/sync/last_activities")).payload);
   const age =
@@ -224,6 +289,22 @@ async function synchronize(scope, previous) {
     changed(previous.activities, activities, /paused/)
   )
     playback = decodeMdbPlayback((await request("/sync/playback")).payload);
+  let ratings = null;
+  if (includeRatings) {
+    ratings = previous.ratings ?? null;
+    if (
+      previous.ratings == null ||
+      full ||
+      previous.invalidatedBuckets?.includes("ratings") ||
+      changed(previous.activities, activities, /^(rated_at|journal_at)$/)
+    ) {
+      try {
+        ratings = await mdbTrackingPages(request, "/sync/ratings", decodeMdbUserRatings);
+      } catch (_) {
+        ratings = previous.ratings ?? null;
+      }
+    }
+  }
   if (full || changed(previous.activities, activities, /dropped/))
     dropped = [
       ...(await mdbTrackingPages(request, "/sync/dropped", (payload) => decodeMdbDropped(payload))),
@@ -236,6 +317,7 @@ async function synchronize(scope, previous) {
     watched,
     playback,
     dropped,
+    ratings,
     activities,
     watermark: activities.server_time,
     checkedAt: Date.now(),
@@ -340,6 +422,53 @@ function scrobbleBody(target, progress) {
       : { progress: Math.floor(Math.max(0, Math.min(100, progress)) * 100) / 100 })
   };
 }
+// Android MdbListRatingRecord.matches.
+function ratingMatches(record, target) {
+  return (
+    record.type === target.type &&
+    mdbMatches(record.media.ids, target.media.ids) &&
+    (record.type !== "episode" ||
+      (record.episodeTmdbId != null && record.episodeTmdbId === target.episodeTmdbId) ||
+      (record.episodeTvdbId != null && record.episodeTvdbId === target.episodeTvdbId) ||
+      (record.season === target.season && record.episode === target.episode))
+  );
+}
+// Android mdbListRatingPayload.
+export function mdbRatingPayload(target, rating) {
+  const withRating = (ids) => [{ ids, ...(rating == null ? {} : { rating }) }];
+  const episodeIds = {
+    ...(target.episodeTmdbId ? { tmdb: target.episodeTmdbId } : {}),
+    ...(target.episodeTvdbId ? { tvdb: target.episodeTvdbId } : {})
+  };
+  if (target.type === "movie") return { movies: withRating(target.media.ids) };
+  if (target.type !== "episode") return { shows: withRating(target.media.ids) };
+  if (Object.keys(episodeIds).length) return { episodes: withRating(episodeIds) };
+  return {
+    shows: [
+      {
+        ids: target.media.ids,
+        seasons: [
+          {
+            number: target.season,
+            episodes: [{ number: target.episode, ...(rating == null ? {} : { rating }) }]
+          }
+        ]
+      }
+    ]
+  };
+}
+function ratingContext(media = {}) {
+  return {
+    contentId: media.itemId,
+    contentType: media.itemType,
+    imdbId: media.imdbId || undefined,
+    tmdbId: media.tmdbId || undefined,
+    title: media.title || null,
+    year: media.year || null,
+    season: media.episode == null ? null : media.season,
+    episode: media.episode == null ? null : media.episode
+  };
+}
 export const MdbListTracking = {
   getSnapshot() {
     return read(MdbListAccount.scope());
@@ -392,7 +521,7 @@ export const MdbListTracking = {
     MdbListAccount.check(scope);
     await this.refresh();
     MdbListAccount.check(scope);
-    return projection(this.getSnapshot());
+    return remappedProjection(this.getSnapshot());
   },
   isHidden(contentId, season = null) {
     const snapshot = this.getSnapshot();
@@ -403,8 +532,32 @@ export const MdbListTracking = {
     if (!Number.isFinite(context.progressPercent) || !["start", "pause", "stop"].includes(action))
       return;
     return serialize(scope, async () => {
+      let targetContext = context;
+      if (
+        String(context.contentType || "").toLowerCase() === "series" &&
+        context.seasonNumber != null &&
+        context.episodeNumber != null
+      ) {
+        // The player knows the add-on's numbering; MDBList reads and writes TMDB's.
+        const mapped = await MdbListEpisodeMappingService.resolveToTmdb({
+          contentId: context.contentId,
+          ids: { tmdb: context.tmdbId, imdb: context.imdbId, tvdb: context.tvdbId },
+          tmdbShowId: context.tmdbId,
+          season: context.seasonNumber,
+          episode: context.episodeNumber,
+          videoId: context.videoId || null,
+          title: context.episodeTitle || null
+        }).catch(() => null);
+        if (mapped) {
+          targetContext = {
+            ...context,
+            seasonNumber: mapped.season,
+            episodeNumber: mapped.episode
+          };
+        }
+      }
       let snapshot = read(scope),
-        target = mdbMutationTarget(context, snapshot);
+        target = mdbMutationTarget(targetContext, snapshot);
       if (!target) return;
       try {
         const { payload, headers } = await MdbListAccount.api(scope, `/scrobble/${action}`, {
@@ -496,11 +649,64 @@ export const MdbListTracking = {
       }
     });
   },
+  /** Android MdbListUserRatings.supports: the title has an id MDBList knows. */
+  supportsRating(media) {
+    return mdbMutationTarget(ratingContext(media), { watched: [], playback: [] }, true) != null;
+  },
+  /** Android MdbListSyncSnapshot.userRating. */
+  userRating(media) {
+    const snapshot = this.getSnapshot();
+    if (!Array.isArray(snapshot.ratings)) return null;
+    const target = mdbMutationTarget(ratingContext(media), snapshot, true);
+    if (!target) return null;
+    return snapshot.ratings.find((record) => ratingMatches(record, target))?.rating ?? null;
+  },
+  /** Android MdbListUserRatings.rate: true when MDBList took the rating or its removal. */
+  async rate(media, rating, scope = MdbListAccount.scope()) {
+    return serialize(scope, async () => {
+      const snapshot = read(scope);
+      const target = mdbMutationTarget(ratingContext(media), snapshot, true);
+      if (!target) return false;
+      const { payload } = await MdbListAccount.api(
+        scope,
+        rating == null ? "/sync/ratings/remove" : "/sync/ratings",
+        { method: "POST", body: mdbRatingPayload(target, rating) }
+      );
+      const failed = mdbRatingFailures(payload) > 0;
+      const current = read(scope);
+      if (failed) {
+        save(scope, {
+          ...current,
+          invalidatedBuckets: [...new Set([...(current.invalidatedBuckets || []), "ratings"])]
+        });
+      } else if (Array.isArray(current.ratings)) {
+        const ratings = current.ratings.filter((record) => !ratingMatches(record, target));
+        if (rating != null) {
+          ratings.push({
+            type: target.type,
+            media: target.media,
+            rating,
+            ratedAt: new Date().toISOString(),
+            season: target.season,
+            episode: target.episode,
+            episodeTmdbId: target.episodeTmdbId,
+            episodeTvdbId: target.episodeTvdbId
+          });
+        }
+        save(scope, { ...current, ratings });
+      }
+      return !failed;
+    });
+  },
   async writeHistory(items, remove = false, scope = MdbListAccount.scope()) {
     return serialize(scope, async () => {
       const initial = read(scope),
         unique = new Map();
-      for (const item of items) {
+      // Local marks are in the add-on's numbering; MDBList stores TMDB's.
+      const mappedItems = await MdbListEpisodeMappingService.remapItemsToMdbList(items).catch(
+        () => items
+      );
+      for (const item of mappedItems) {
         const target = mdbMutationTarget(item, initial, remove);
         if (target)
           unique.set(
@@ -578,6 +784,27 @@ function projection(snapshot) {
   if (cachedProjection?.snapshot !== snapshot)
     cachedProjection = { snapshot, value: projectMdbTracking(normalizeMdbSnapshot(snapshot)) };
   return cachedProjection.value;
+}
+
+// MDBList stores episodes in TMDB numbering. Continue Watching and next-up must use the
+// add-on's numbering, so the projected progress is translated once per snapshot.
+const remappedProjectionCache = new WeakMap();
+
+function remappedProjection(snapshot) {
+  const value = projection(snapshot);
+  const cached = remappedProjectionCache.get(value);
+  if (cached) {
+    return cached;
+  }
+  const request = (async () => {
+    const [playbackItems, watchedShowSeedItems] = await Promise.all([
+      MdbListEpisodeMappingService.remapItemsToAddon(value.playbackItems),
+      MdbListEpisodeMappingService.remapItemsToAddon(value.watchedShowSeedItems)
+    ]);
+    return { ...value, playbackItems, watchedShowSeedItems };
+  })().catch(() => value);
+  remappedProjectionCache.set(value, request);
+  return request;
 }
 
 async function refreshResult(task, strict) {

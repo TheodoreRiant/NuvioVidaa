@@ -187,38 +187,46 @@ import {
   uniqueNonEmptyValues
 } from "./homeUtils.js";
 
-import { resolveYoutubeId, buildYoutubeEmbedUrl } from "./homeScreenHelpers-05-normalize-collection-folder-item.js";
+import {
+  resolveYoutubeId,
+  buildYoutubeEmbedUrl,
+  homeTrailerCaptionOptions
+} from "./homeScreenHelpers-05-normalize-collection-folder-item.js";
 import { parseRuntimeMinutes } from "./homeScreenHelpers-04-animate-hero-logo-swap.js";
 
 export function resolveTrailerSource(meta = {}) {
-  const trailerCandidates = [...(Array.isArray(meta?.trailers) ? meta.trailers : []), ...(Array.isArray(meta?.videos) ? meta.videos : [])];
-  for (const entry of trailerCandidates) {
-    const ytId = resolveYoutubeId(entry?.ytId || entry?.youtubeId || entry?.source || entry?.url || entry?.link || "");
-    if (ytId) {
-      const embedUrl = buildYoutubeEmbedUrl(ytId);
-      if (!embedUrl) {
-        continue;
-      }
-      return {
-        kind: "youtube",
-        ytId,
-        embedUrl
-      };
-    }
-  }
-  const fallbackId = resolveYoutubeId(Array.isArray(meta?.trailerYtIds) ? meta.trailerYtIds[0] : "");
-  if (!fallbackId) {
+  const ids = collectTrailerYtIds(meta);
+  const ytId = ids[0];
+  if (!ytId) {
     return null;
   }
-  const fallbackEmbedUrl = buildYoutubeEmbedUrl(fallbackId);
-  if (!fallbackEmbedUrl) {
+  const embedUrl = buildYoutubeEmbedUrl(ytId, homeTrailerCaptionOptions());
+  if (!embedUrl) {
     return null;
   }
+  // Keep the ranked rest so a video that refuses embedding can fall through
+  // to the next candidate instead of leaving the preview empty (Android tries 3).
   return {
     kind: "youtube",
-    ytId: fallbackId,
-    embedUrl: fallbackEmbedUrl
+    ytId,
+    embedUrl,
+    candidates: ids.slice(1)
   };
+}
+
+function collectTrailerYtIds(meta = {}) {
+  const ids = [];
+  const push = (value) => {
+    const ytId = resolveYoutubeId(value);
+    if (ytId && !ids.includes(ytId)) {
+      ids.push(ytId);
+    }
+  };
+  [...(Array.isArray(meta?.trailers) ? meta.trailers : []), ...(Array.isArray(meta?.videos) ? meta.videos : [])].forEach((entry) =>
+    push(entry?.ytId || entry?.youtubeId || entry?.source || entry?.url || entry?.link || "")
+  );
+  (Array.isArray(meta?.trailerYtIds) ? meta.trailerYtIds : []).forEach(push);
+  return ids.slice(0, 3);
 }
 
 export function applyTrailerAudioPreferences(source, prefs = {}) {
@@ -227,7 +235,7 @@ export function applyTrailerAudioPreferences(source, prefs = {}) {
   }
   const muted = Boolean(prefs.focusedPosterBackdropTrailerMuted);
   if (source.kind === "youtube") {
-    const embedUrl = buildYoutubeEmbedUrl(source.ytId, { muted });
+    const embedUrl = buildYoutubeEmbedUrl(source.ytId, { muted, ...homeTrailerCaptionOptions() });
     if (!embedUrl) {
       return null;
     }
@@ -274,7 +282,8 @@ export async function fetchModernHeroTmdbEnrichment(hero = {}, itemType = "movie
       TmdbMetadataService.fetchEnrichment({
         tmdbId,
         contentType: itemType,
-        language: settings.language
+        language: settings.language,
+        includeCredits: false
       }),
       2200,
       null
@@ -347,20 +356,15 @@ export function isCompletedForContinueWatching(item = {}) {
 }
 
 export function isInProgressForContinueWatching(item = {}) {
-  const fraction = progressFractionForContinueWatching(item);
-  return fraction >= CW_PROGRESS_START_THRESHOLD && fraction < watchProgressCompletedThreshold(item);
-}
-
-export function shouldTreatAsInProgressForContinueWatching(item = {}) {
-  if (isInProgressForContinueWatching(item)) {
-    return true;
-  }
   if (isCompletedForContinueWatching(item)) {
     return false;
   }
-  const hasStartedPlayback = Number(item.positionMs || 0) > 0 || Number(item.progressPercent || 0) > 0;
-  const source = String(item.source || "").toLowerCase();
-  return hasStartedPlayback && source !== "trakt_history" && source !== "trakt_show_progress";
+  // Android/mobile rule: any saved progress counts, with no 2% start threshold.
+  return Number(item.positionMs || 0) > 0 || Number(item.progressPercent || 0) > 0;
+}
+
+export function shouldTreatAsInProgressForContinueWatching(item = {}) {
+  return isInProgressForContinueWatching(item);
 }
 
 export function episodeKey(season, episode) {

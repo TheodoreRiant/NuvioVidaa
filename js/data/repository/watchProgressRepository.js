@@ -10,6 +10,7 @@ import {
 } from "../local/traktSettingsStore.js";
 import { TraktAuthStore } from "../local/traktAuthStore.js";
 import { TraktAuthService } from "./traktAuthService.js";
+import { TraktEpisodeMappingService } from "./traktEpisodeMappingService.js";
 import { SimklAuthStore } from "../local/simklAuthStore.js";
 import { MdbListAccount } from "./mdbListAccount.js";
 import { MdbListTracking } from "./mdbListTracking.js";
@@ -30,11 +31,11 @@ import {
 } from "./traktActivityRefreshState.js";
 import { watchedItemIdentityValues, watchedItemsShareIdentity } from "./watchedIdentity.js";
 import { mapWithConcurrency } from "../../core/network/mapWithConcurrency.js";
+import { BoundedCache } from "../../core/util/boundedCache.js";
 import { getSyncBackoffRemainingMs } from "../../core/sync/syncBackoffPolicy.js";
 import { registerSessionTeardownHandler } from "../../core/auth/sessionLifecycle.js";
 import {
   WATCH_PROGRESS_COMPLETED_THRESHOLD,
-  WATCH_PROGRESS_STARTED_THRESHOLD,
   getWatchProgressFraction,
   hasWatchProgressStarted,
   isWatchProgressCompleted,
@@ -43,7 +44,6 @@ import {
 } from "../../domain/model/watchProgress.js";
 
 const CW_DISPLAY_SNAPSHOT_KEY = "homeContinueWatchingDisplaySnapshot";
-const CW_PROGRESS_START_THRESHOLD = WATCH_PROGRESS_STARTED_THRESHOLD;
 const CW_PROGRESS_END_THRESHOLD = WATCH_PROGRESS_COMPLETED_THRESHOLD;
 // These bound a hung request so the fire-and-forget Continue Watching
 // reconciliation can't leak a never-resolving promise. They are NOT on the
@@ -52,6 +52,10 @@ const CW_PROGRESS_END_THRESHOLD = WATCH_PROGRESS_COMPLETED_THRESHOLD;
 const TRAKT_API_TIMEOUT_MS = 10000;
 const PROGRESS_META_TIMEOUT_MS = 8000;
 const PROGRESS_META_CONCURRENCY = 4;
+// Android keeps local playback progress as an optimistic row for three minutes
+// while the selected tracking provider catches up. After that the provider is
+// authoritative, so an entry removed from Trakt/Simkl/MDBList stops reappearing.
+const LOCAL_OPTIMISTIC_PROGRESS_TTL_MS = 3 * 60 * 1000;
 
 function withTimeout(promise, ms, fallback) {
   let timer = null;
@@ -244,18 +248,6 @@ function shouldTreatAsInProgressForContinueWatching(item = {}) {
   return hasWatchProgressStarted(item);
 }
 
-function isTraktProgressItem(item = {}) {
-  return String(item.source || "")
-    .toLowerCase()
-    .startsWith("trakt");
-}
-
-function isSimklProgressItem(item = {}) {
-  return String(item.source || "")
-    .toLowerCase()
-    .startsWith("simkl");
-}
-
 function isTraktCompatibleContentId(contentId) {
   const raw = String(contentId || "").trim();
   if (!raw) {
@@ -268,6 +260,97 @@ function isTraktCompatibleContentId(contentId) {
     return true;
   }
   return /^\d+$/.test(raw.split(":")[0] || "");
+}
+
+function isSimklCompatibleContentId(contentId) {
+  return (
+    isTraktCompatibleContentId(contentId) ||
+    /^(tvdb|mal|anidb|anilist|kitsu|simkl):/i.test(String(contentId || ""))
+  );
+}
+
+function isMdbListCompatibleContentId(contentId) {
+  return /^(?:tt\d+|\d+$|(?:imdb|tmdb|tvdb|trakt|mdblist):)/i.test(String(contentId || ""));
+}
+
+function isProviderRemoteProgressItem(item = {}, provider = "") {
+  const source = String(item?.source || "")
+    .trim()
+    .toLowerCase();
+  const providerName = String(provider || "").toLowerCase();
+  if (!providerName || source === providerName || !source.startsWith(`${providerName}_`)) {
+    return false;
+  }
+  return !source.endsWith("_local");
+}
+
+function isRecentLocalProgressItem(item = {}, now = Date.now()) {
+  const updatedAt = Number(item?.updatedAt || 0);
+  if (!Number.isFinite(updatedAt) || updatedAt <= 0 || updatedAt > now) {
+    return false;
+  }
+  return now - updatedAt <= LOCAL_OPTIMISTIC_PROGRESS_TTL_MS;
+}
+
+function filterProviderProgressItems(
+  items = [],
+  provider,
+  isCompatibleContentId,
+  { now = Date.now(), keepRecentLocal = false } = {}
+) {
+  return (Array.isArray(items) ? items : []).filter((item) => {
+    // Android retains local progress only for ids the provider cannot own
+    // (media-server ids, add-on-only ids, and so on).
+    if (!isCompatibleContentId(item?.contentId)) {
+      return true;
+    }
+    if (isProviderRemoteProgressItem(item, provider)) {
+      return true;
+    }
+    // A fresh local checkpoint is the row the viewer just created. Keep it
+    // until the provider snapshot catches up, then let the provider decide.
+    return keepRecentLocal && isRecentLocalProgressItem(item, now);
+  });
+}
+
+/**
+ * Projects raw progress rows onto the selected Continue Watching provider.
+ *
+ * Remote provider rows always win. Local rows are kept for ids the provider
+ * cannot own and, while the provider catches up, for playback the user just
+ * made. Nuvio Sync uses the local store as its source, so it keeps every local
+ * row regardless of which provider wrote it earlier (Android behaves the same
+ * when no tracking provider is active).
+ */
+export function filterProgressItemsForSource(
+  items = [],
+  source = WatchProgressSource.NUVIO_SYNC,
+  { now = Date.now() } = {}
+) {
+  const all = (Array.isArray(items) ? items : []).filter((item) => !isCloudProgressItem(item));
+  if (source === WatchProgressSource.TRAKT) {
+    return filterProviderProgressItems(all, WatchProgressSource.TRAKT, isTraktCompatibleContentId, {
+      now,
+      keepRecentLocal: true
+    });
+  }
+  if (source === WatchProgressSource.SIMKL) {
+    return filterProviderProgressItems(all, WatchProgressSource.SIMKL, isSimklCompatibleContentId, {
+      now,
+      keepRecentLocal: true
+    });
+  }
+  if (source === WatchProgressSource.MDBLIST) {
+    // MDBList applies the scrobble receipt to its snapshot immediately, so a
+    // fresh local checkpoint must not bring back a row the account removed.
+    return filterProviderProgressItems(
+      all,
+      WatchProgressSource.MDBLIST,
+      isMdbListCompatibleContentId,
+      { now }
+    );
+  }
+  return all;
 }
 
 function selectedContinueWatchingSource() {
@@ -295,60 +378,37 @@ function selectedLocalProgressSource() {
 }
 
 function filterForSelectedContinueWatchingSource(items = []) {
-  const source = selectedContinueWatchingSource();
   // Cloud Library progress is local to the Cloud file and deliberately does
   // not enter generic account sync. The Home Continue Watching projection
   // appends it explicitly from CloudLibraryPlaybackProgressStore below.
-  const all = (Array.isArray(items) ? items : []).filter((item) => !isCloudProgressItem(item));
-  if (source === WatchProgressSource.TRAKT) {
-    return all.filter(
-      (item) => isTraktProgressItem(item) || !isTraktCompatibleContentId(item?.contentId)
-    );
-  }
-  if (source === WatchProgressSource.SIMKL) {
-    return all.filter(
-      (item) =>
-        isSimklProgressItem(item) ||
-        (!isTraktCompatibleContentId(item?.contentId) &&
-          !/^(tvdb|mal|anidb|anilist|kitsu|simkl):/i.test(String(item?.contentId || "")))
-    );
-  }
-  if (source === WatchProgressSource.MDBLIST)
-    return all.filter(
-      (item) =>
-        ["mdblist_history", "mdblist_playback"].includes(item.source) ||
-        !/^(?:tt\d+|\d+$|(?:imdb|tmdb|tvdb|trakt|mdblist):)/i.test(String(item.contentId || ""))
-    );
-  return all.filter(
-    (item) =>
-      !isTraktProgressItem(item) &&
-      !isSimklProgressItem(item) &&
-      !String(item.source || "").startsWith("mdblist")
-  );
+  return filterProgressItemsForSource(items, selectedContinueWatchingSource());
 }
 
-function deduplicateInProgress(items = [], recentLimit = 300) {
-  const seenContentIds = new Set();
+export function deduplicateInProgress(items = [], recentLimit = 300) {
+  const seenSeriesIds = new Set();
+  const seenMovieIds = new Set();
 
   return (
     (Array.isArray(items) ? items : [])
       .slice()
       .sort((left, right) => Number(right.updatedAt || 0) - Number(left.updatedAt || 0))
       .filter((item) => {
-        if (!isSeriesType(item?.contentType)) {
+        // Cloud progress is one card per file, not one per catalog title.
+        if (isCloudProgressItem(item)) {
           return true;
         }
+        const seenIds = isSeriesType(item?.contentType) ? seenSeriesIds : seenMovieIds;
 
         const identities = Array.from(watchedItemIdentityValues(item))
           .map((value) => value.toLowerCase())
           .filter(Boolean);
-        if (!identities.length || identities.some((identity) => seenContentIds.has(identity))) {
+        if (!identities.length || identities.some((identity) => seenIds.has(identity))) {
           return false;
         }
-        identities.forEach((identity) => seenContentIds.add(identity));
+        identities.forEach((identity) => seenIds.add(identity));
         return true;
       })
-      // Apply the recent-item budget after choosing one state per series.
+      // Apply the recent-item budget after choosing one state per title.
       // A batch of completed episodes must not displace other titles.
       .slice(0, recentLimit)
       // Check eligibility after selecting the newest episode, so an older
@@ -488,11 +548,8 @@ function toProgressItemFromTraktHistory(historyItem) {
 function toProgressItemFromPlayback(playbackItem) {
   if (!playbackItem || playbackItem.progressPercent == null) return null;
   const progressFraction = playbackItem.progressPercent / 100;
-  if (
-    progressFraction < CW_PROGRESS_START_THRESHOLD ||
-    progressFraction >= CW_PROGRESS_END_THRESHOLD
-  )
-    return null;
+  // Any non-zero progress is in progress now (Android/mobile rule).
+  if (progressFraction <= 0 || progressFraction >= CW_PROGRESS_END_THRESHOLD) return null;
   const isEpisode = playbackItem.type === "episode";
   const pausedAtMs = playbackItem.pausedAt ? new Date(playbackItem.pausedAt).getTime() : Date.now();
   return {
@@ -694,10 +751,22 @@ async function fetchTraktProgressSnapshot() {
     } else {
       watchedShowSeedItems = [];
       watchedShows.forEach((show) => watchedShowSeedItems.push(...toWatchedShowSeedItems(show)));
+      // Trakt numbers some anime differently from the add-on. Continue Watching and
+      // next-up must use the add-on's episode numbers.
+      watchedShowSeedItems =
+        await TraktEpisodeMappingService.remapItemsToAddon(watchedShowSeedItems);
     }
+    const [historyItems, playbackItems] = await Promise.all([
+      TraktEpisodeMappingService.remapItemsToAddon(
+        history.map(toProgressItemFromTraktHistory).filter(Boolean)
+      ),
+      TraktEpisodeMappingService.remapItemsToAddon(
+        playbackState.map(toProgressItemFromPlayback).filter(Boolean)
+      )
+    ]);
     const snapshot = {
-      historyItems: history.map(toProgressItemFromTraktHistory).filter(Boolean),
-      playbackItems: playbackState.map(toProgressItemFromPlayback).filter(Boolean),
+      historyItems,
+      playbackItems,
       watchedShowSeedItems
     };
     traktProgressSnapshotCache = { profileId, accountKey, fetchedAt: Date.now(), snapshot };
@@ -755,7 +824,7 @@ async function fetchSimklProgressSnapshot() {
 }
 
 // Cache for enriched metadata (5-minute TTL)
-const enrichedMetaCache = new Map();
+const enrichedMetaCache = new BoundedCache(200);
 const ENRICHED_META_CACHE_TTL_MS = 5 * 60 * 1000;
 
 function progressMetadataTypeCandidates(contentType) {
@@ -801,6 +870,9 @@ async function batchEnrichProgressItems(items) {
     const now = Date.now();
     const cached = enrichedMetaCache.get(cacheKey);
     let meta = cached && now - cached.timestamp < ENRICHED_META_CACHE_TTL_MS ? cached.meta : null;
+    if (cached && !meta) {
+      enrichedMetaCache.delete(cacheKey);
+    }
     if (!meta) {
       let flight = progressMetadataFlights.get(key);
       if (!flight) {
