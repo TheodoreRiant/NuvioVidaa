@@ -11,8 +11,8 @@
   min-height: 56px;
   padding: 0 20px;
   border-radius: 999px;
-  border: 1px solid rgb(var(--focus-color-rgb) / 0.18);
-  background: rgb(var(--focus-color-rgb) / 0.1);
+  border: 1px solid rgba(var(--focus-color-rgb-legacy), 0.18);
+  background: rgba(var(--focus-color-rgb-legacy), 0.1);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -86,8 +86,7 @@
   padding-bottom: 32px;
 }
 
-.discover-card,
-.discover-action-card {
+.discover-card {
   width: 248px;
   scroll-margin-block: 12px;
   transition: transform 180ms ease;
@@ -98,8 +97,7 @@
   box-shadow: none;
 }
 
-.discover-card.focused,
-.discover-action-card.focused {
+.discover-card.focused {
   transform: none;
 }
 
@@ -121,8 +119,7 @@
     border-color 180ms ease;
 }
 
-.discover-card.focused .discover-card-poster,
-.discover-action-card.focused .discover-action-card-inner {
+.discover-card.focused .discover-card-poster {
   border-color: var(--secondary-color);
   box-shadow: 0 0 0 2px var(--secondary-color);
   transform: scale(1.02);
@@ -136,6 +133,24 @@
   object-fit: cover;
 }
 
+/* 16:9 card for addon items with posterShape "landscape" and for Android's
+   Landscape Poster Mode. Fixed heights keep the old Tizen/iOS engines happy. */
+.discover-card.is-landscape .seeall-card-poster-wrap {
+  height: 140px;
+}
+
+.discover-grid.discover-grid-landscape {
+  grid-template-columns: repeat(auto-fill, minmax(372px, 1fr));
+}
+
+.discover-grid.discover-grid-landscape .discover-card {
+  width: 372px;
+}
+
+.discover-grid.discover-grid-landscape .discover-card.is-landscape .seeall-card-poster-wrap {
+  height: 209px;
+}
+
 .discover-card-poster-placeholder {
   width: 100%;
   height: 100%;
@@ -144,8 +159,7 @@
     linear-gradient(135deg, rgba(255, 255, 255, 0.05), rgba(255, 255, 255, 0));
 }
 
-.discover-card-title,
-.discover-action-card-title {
+.discover-card-title {
   margin-top: 0;
   padding: 0;
   font-size: 28px;
@@ -173,30 +187,6 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-.discover-action-card-inner {
-  width: 100%;
-  height: var(--discover-poster-height);
-  border-radius: var(--discover-poster-radius);
-  border: 1px solid var(--border-color);
-  background: var(--card-bg);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  box-sizing: border-box;
-  transition:
-    border-color 180ms ease,
-    background-color 180ms ease;
-}
-
-.discover-action-card.focused .discover-action-card-inner {
-  background: rgb(var(--secondary-color-rgb) / 0.18);
-}
-
-.discover-action-card-title {
-  margin-top: 0;
-  text-align: center;
 }
 
 .discover-loading-state,

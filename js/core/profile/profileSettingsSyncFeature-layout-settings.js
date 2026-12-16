@@ -7,7 +7,7 @@ import { SupabaseApi } from "../../data/remote/supabase/supabaseApi.js";
 
 import { accentColorForTheme, ThemeStore } from "../../data/local/themeStore.js";
 
-import { LayoutPreferences } from "../../data/local/layoutPreferences.js";
+import { LayoutPreferences, normalizeContinueWatchingClickAction } from "../../data/local/layoutPreferences.js";
 
 import { ExperienceModeStore } from "../../data/local/experienceModeStore.js";
 
@@ -108,9 +108,11 @@ export const layout_settings = {
       always_show_landscape_clearlogo: Boolean(layout.alwaysShowLandscapeClearlogo),
       modern_hero_full_screen_backdrop: Boolean(layout.modernHeroFullScreenBackdropEnabled),
       hero_section_enabled: Boolean(layout.heroSectionEnabled),
+      hero_description_auto_scroll_enabled: Boolean(layout.heroDescriptionAutoScrollEnabled),
       discover_location: normalizeDiscoverLocationForAndroid(layout.discoverLocation),
       hero_catalog_keys: Array.isArray(layout.heroCatalogKeys) ? layout.heroCatalogKeys : [],
       poster_labels_enabled: Boolean(layout.posterLabelsEnabled),
+      modern_poster_labels_enabled: Boolean(layout.modernPosterLabelsEnabled),
       catalog_addon_name_enabled: Boolean(layout.catalogAddonNameEnabled),
       catalog_type_suffix_enabled: Boolean(layout.catalogTypeSuffixEnabled),
       classic_focus_gradient_enabled: Boolean(layout.classicFocusGradientEnabled),
@@ -121,6 +123,7 @@ export const layout_settings = {
       ),
       focused_poster_backdrop_trailer_enabled: Boolean(layout.focusedPosterBackdropTrailerEnabled),
       focused_poster_backdrop_trailer_muted: layout.focusedPosterBackdropTrailerMuted !== false,
+      focused_poster_trailer_continue_in_details: layout.focusedPosterTrailerContinueInDetails === true,
       focused_poster_backdrop_trailer_playback_target: normalizeTrailerTargetForAndroid(layout.focusedPosterBackdropTrailerPlaybackTarget),
       poster_card_width_dp: Math.max(72, Math.trunc(Number(layout.posterCardWidthDp ?? 126) || 126)),
       poster_card_height_dp: Math.max(108, Math.trunc((Math.trunc(Number(layout.posterCardWidthDp ?? 126) || 126) * 3) / 2)),
@@ -139,16 +142,25 @@ export const layout_settings = {
       prefer_external_meta_addon_detail: layout.preferExternalMetaAddonDetail !== false,
       show_full_release_date: layout.showFullReleaseDate !== false,
       blur_unwatched_episodes: Boolean(layout.blurUnwatchedEpisodes),
+      detail_season_posters_enabled: layout.detailSeasonPostersEnabled === true,
       random_episode_enabled: Boolean(layout.randomEpisodeEnabled),
       hide_unreleased_content: Boolean(layout.hideUnreleasedContent),
       use_episode_thumbnails_in_cw: layout.useEpisodeThumbnailsInCw !== false,
       blur_continue_watching_next_up: Boolean(layout.blurContinueWatchingNextUp),
       show_unaired_next_up: layout.showUnairedNextUp !== false,
+      show_premieres_in_cw: layout.showPremieresInCw !== false,
+      show_library_badge: layout.showLibraryBadge !== false,
       next_up_from_furthest_episode: layout.nextUpFromFurthestEpisode !== false,
       continue_watching_sort_mode: normalizeContinueWatchingSortModeForAndroid(layout.continueWatchingSortMode),
       home_imdb_ratings_visibility: String(layout.homeImdbRatingsVisibility || "SHOW_ALL").toUpperCase(),
       detail_imdb_ratings_visibility: String(layout.detailImdbRatingsVisibility || "SHOW_ALL").toUpperCase(),
-      fast_horizontal_navigation_enabled: isFastHorizontalNavigationEnabled()
+      fast_horizontal_navigation_enabled: isFastHorizontalNavigationEnabled(),
+      continue_watching_enabled: layout.continueWatchingEnabled !== false,
+      continue_watching_click_action: normalizeContinueWatchingClickAction(layout.continueWatchingClickAction),
+      hide_calendar: Boolean(layout.hideCalendar),
+      calendar_view_mode: layout.calendarViewMode === "agenda" ? "AGENDA" : "MONTH",
+      startup_splash_enabled: ProfileManager.isStartupSplashEnabled(),
+      episode_options_overlay_style: layout.episodeOptionsOverlayStyle || "BLUR"
     };
   },
   project(rawFeature = {}) {
@@ -168,6 +180,7 @@ export const layout_settings = {
       "always_show_landscape_clearlogo",
       "modern_hero_full_screen_backdrop",
       "hero_section_enabled",
+      "hero_description_auto_scroll_enabled",
       "poster_labels_enabled",
       "catalog_addon_name_enabled",
       "catalog_type_suffix_enabled",
@@ -175,13 +188,17 @@ export const layout_settings = {
       "focused_poster_backdrop_expand_enabled",
       "focused_poster_backdrop_trailer_enabled",
       "focused_poster_backdrop_trailer_muted",
+      "focused_poster_trailer_continue_in_details",
       "detail_page_trailer_button_enabled",
       "blur_unwatched_episodes",
+      "detail_season_posters_enabled",
       "random_episode_enabled",
       "hide_unreleased_content",
       "use_episode_thumbnails_in_cw",
       "blur_continue_watching_next_up",
       "show_unaired_next_up",
+      "show_premieres_in_cw",
+      "show_library_badge",
       "next_up_from_furthest_episode",
       "card_depth_enabled",
       "card_depth_posters_enabled",
@@ -190,7 +207,10 @@ export const layout_settings = {
       "card_depth_cast_enabled",
       "card_depth_trailers_enabled",
       "prefer_external_meta_addon_detail",
-      "show_full_release_date"
+      "show_full_release_date",
+      "continue_watching_enabled",
+      "hide_calendar",
+      "startup_splash_enabled"
     ].forEach((key) => {
       if (booleanOrNull(raw[key]) != null) {
         projected[key] = Boolean(raw[key]);
@@ -237,6 +257,15 @@ export const layout_settings = {
     if (stringOrNull(raw.home_imdb_ratings_visibility)) {
       projected.home_imdb_ratings_visibility = String(raw.home_imdb_ratings_visibility).trim().toUpperCase();
     }
+    if (stringOrNull(raw.continue_watching_click_action)) {
+      projected.continue_watching_click_action = normalizeContinueWatchingClickAction(raw.continue_watching_click_action);
+    }
+    if (stringOrNull(raw.episode_options_overlay_style)) {
+      projected.episode_options_overlay_style = String(raw.episode_options_overlay_style).trim().toUpperCase();
+    }
+    if (stringOrNull(raw.calendar_view_mode)) {
+      projected.calendar_view_mode = String(raw.calendar_view_mode).trim().toUpperCase() === "AGENDA" ? "AGENDA" : "MONTH";
+    }
     return projected;
   },
   import(profileId, rawFeature = {}, { isRemoteFeaturePresent = false } = {}) {
@@ -269,6 +298,9 @@ export const layout_settings = {
     if (booleanOrNull(raw.hero_section_enabled) != null) {
       partial.heroSectionEnabled = Boolean(raw.hero_section_enabled);
     }
+    if (booleanOrNull(raw.hero_description_auto_scroll_enabled) != null) {
+      partial.heroDescriptionAutoScrollEnabled = Boolean(raw.hero_description_auto_scroll_enabled);
+    }
     if (stringOrNull(raw.discover_location)) {
       partial.discoverLocation = normalizeDiscoverLocationForWeb(raw.discover_location);
     } else if (booleanOrNull(raw.search_discover_enabled) != null) {
@@ -276,6 +308,9 @@ export const layout_settings = {
     }
     if (booleanOrNull(raw.poster_labels_enabled) != null) {
       partial.posterLabelsEnabled = Boolean(raw.poster_labels_enabled);
+    }
+    if (booleanOrNull(raw.modern_poster_labels_enabled) != null) {
+      partial.modernPosterLabelsEnabled = Boolean(raw.modern_poster_labels_enabled);
     }
     if (booleanOrNull(raw.catalog_addon_name_enabled) != null) {
       partial.catalogAddonNameEnabled = Boolean(raw.catalog_addon_name_enabled);
@@ -300,6 +335,12 @@ export const layout_settings = {
     }
     if (booleanOrNull(raw.focused_poster_backdrop_trailer_muted) != null) {
       partial.focusedPosterBackdropTrailerMuted = Boolean(raw.focused_poster_backdrop_trailer_muted);
+    }
+    if (booleanOrNull(raw.focused_poster_trailer_continue_in_details) != null) {
+      partial.focusedPosterTrailerContinueInDetails = Boolean(raw.focused_poster_trailer_continue_in_details);
+    }
+    if (booleanOrNull(raw.detail_season_posters_enabled) != null) {
+      partial.detailSeasonPostersEnabled = Boolean(raw.detail_season_posters_enabled);
     }
     if (stringOrNull(raw.focused_poster_backdrop_trailer_playback_target)) {
       partial.focusedPosterBackdropTrailerPlaybackTarget = normalizeTrailerTargetForWeb(
@@ -355,6 +396,12 @@ export const layout_settings = {
     if (booleanOrNull(raw.show_unaired_next_up) != null) {
       partial.showUnairedNextUp = Boolean(raw.show_unaired_next_up);
     }
+    if (booleanOrNull(raw.show_premieres_in_cw) != null) {
+      partial.showPremieresInCw = Boolean(raw.show_premieres_in_cw);
+    }
+    if (booleanOrNull(raw.show_library_badge) != null) {
+      partial.showLibraryBadge = Boolean(raw.show_library_badge);
+    }
     if (booleanOrNull(raw.next_up_from_furthest_episode) != null) {
       partial.nextUpFromFurthestEpisode = Boolean(raw.next_up_from_furthest_episode);
     }
@@ -367,8 +414,26 @@ export const layout_settings = {
     if (stringOrNull(raw.detail_imdb_ratings_visibility)) {
       partial.detailImdbRatingsVisibility = String(raw.detail_imdb_ratings_visibility).trim().toUpperCase();
     }
+    if (booleanOrNull(raw.continue_watching_enabled) != null) {
+      partial.continueWatchingEnabled = Boolean(raw.continue_watching_enabled);
+    }
+    if (stringOrNull(raw.continue_watching_click_action)) {
+      partial.continueWatchingClickAction = normalizeContinueWatchingClickAction(raw.continue_watching_click_action);
+    }
+    if (booleanOrNull(raw.hide_calendar) != null) partial.hideCalendar = Boolean(raw.hide_calendar);
+    if (stringOrNull(raw.episode_options_overlay_style)) {
+      partial.episodeOptionsOverlayStyle = String(raw.episode_options_overlay_style).trim().toUpperCase();
+    }
+    if (stringOrNull(raw.calendar_view_mode)) {
+      partial.calendarViewMode = String(raw.calendar_view_mode).trim().toUpperCase() === "AGENDA" ? "agenda" : "month";
+    }
+    const splash = booleanOrNull(raw.startup_splash_enabled);
+    // The splash shows before a profile is chosen, so it is a device value Android keeps in the active profile.
+    if (splash != null && String(profileId) === String(ProfileManager.getActiveProfileId())) {
+      ProfileManager.setStartupSplashEnabled(splash);
+    }
     if (!Object.keys(partial).length) {
-      return false;
+      return splash != null;
     }
     LayoutPreferences.setForProfile(profileId, partial, { silentSync: true });
     return true;

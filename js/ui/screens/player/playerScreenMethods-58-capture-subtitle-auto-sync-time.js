@@ -1,5 +1,6 @@
 /* eslint-disable no-unused-vars */
 import * as internals from "./playerScreenContext.js";
+import { fixSubtitleRtlText } from "../../../core/player/subtitleRtlFix.js";
 
 export function createPlayerScreenMethods58() {
   const {
@@ -210,7 +211,11 @@ export function createPlayerScreenMethods58() {
                   (cue, index) => `
                     <div class="player-subtitle-timing-cue-row focusable${index === this.subtitleAutoSyncCueFocusIndex ? " focused" : ""}" tabindex="-1" data-subtitle-timing-cue-index="${index}">
                       <span class="player-subtitle-timing-cue-time" dir="ltr">${escapeHtml(formatSubtitleAutoSyncTimestamp(cue.startTimeMs))}</span>
-                      <span class="player-subtitle-timing-cue-text" dir="ltr">${escapeHtml(sanitizeSubtitleAutoSyncCueText(cue.text))}</span>
+                      <span class="player-subtitle-timing-cue-text" dir="auto">${escapeHtml(
+                        (typeof fixSubtitleRtlText === "function"
+                          ? fixSubtitleRtlText(sanitizeSubtitleAutoSyncCueText(cue.text))
+                          : null) || sanitizeSubtitleAutoSyncCueText(cue.text)
+                      )}</span>
                     </div>
                   `
                 )
@@ -259,6 +264,7 @@ export function createPlayerScreenMethods58() {
       }
 
       dialog.classList.toggle("hidden", !this.subtitleDialogVisible);
+      this.renderSubtitleAutoSyncStatus();
       if (!this.subtitleDialogVisible) {
         dialog.innerHTML = "";
         this.renderedSubtitleDialogMarkup = "";
@@ -290,6 +296,9 @@ export function createPlayerScreenMethods58() {
           <div class="player-dialog-title">${escapeHtml(t("subtitle_dialog_title", {}, "Subtitles"))}</div>
           ${supportNotice ? `<div class="player-dialog-support-message" role="status">${escapeHtml(supportNotice)}</div>` : ""}
           <div class="player-subtitle-overlay-grid">
+            <div class="player-subtitle-rail-heading player-subtitle-language-heading">${escapeHtml(t("subtitle_tab_languages", {}, "Languages"))}</div>
+            ${showOptionsRail ? `<div class="player-subtitle-rail-heading player-subtitle-options-heading">${escapeHtml(t("subtitle_dialog_title", {}, "Subtitles"))}</div>` : ""}
+            ${showOptionsRail ? `<div class="player-subtitle-rail-heading player-subtitle-style-heading">${escapeHtml(t("subtitle_style_title", {}, "Subtitle Style"))}</div>` : ""}
             <div class="player-subtitle-rail player-subtitle-language-rail">
               ${languages
                 .map(

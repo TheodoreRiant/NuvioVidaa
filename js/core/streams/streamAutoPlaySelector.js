@@ -1,4 +1,5 @@
 import { filenameMatches } from "./filenameEpisodeMatcher.js";
+import { indexOfPluginBingeMatch } from "./pluginBingeGroup.js";
 import { canResolveMediaServerStream } from "../../data/mediaserver/mediaServerRepository.js";
 // Auto stream selection, ported from the Android TV app's StreamAutoPlaySelector
 // and StreamAutoPlayPolicy so the two clients behave the same. Given the list of
@@ -69,6 +70,16 @@ export function isAutoPlayEffectivelyEnabled(settings = {}) {
   return false;
 }
 
+function externalUrlOf(stream = {}) {
+  return String(stream?.externalUrl || stream?.raw?.externalUrl || "").trim();
+}
+
+// nuvio:// links open a page inside Nuvio, so they are playable; other external
+// links (error pages, websites) are not.
+export function isNuvioAppLink(stream = {}) {
+  return /^nuvio:\/\//i.test(externalUrlOf(stream));
+}
+
 // A stream is auto-playable when it can actually start playback. External-url
 // only entries (e.g. an addon's "open this website" cast link) are skipped so
 // auto-play never lands on a non-video page.
@@ -82,7 +93,8 @@ function isPlayableStream(stream = {}) {
   }
   return Boolean(
     stream &&
-    (canResolveMediaServerStream(stream) ||
+    (isNuvioAppLink(stream) ||
+      canResolveMediaServerStream(stream) ||
       stream.url ||
       stream.ytId ||
       stream.infoHash ||
@@ -98,6 +110,19 @@ function streamBingeGroup(stream = {}) {
   return String(
     stream?.behaviorHints?.bingeGroup || stream?.raw?.behaviorHints?.bingeGroup || ""
   ).trim();
+}
+
+/** The stream whose plugin variant continues the saved group when the strings are not equal. */
+function findPluginBingeGroupMatchStream(streams = [], targetGroup = "") {
+  const group = String(targetGroup || "").trim();
+  if (!group) {
+    return null;
+  }
+  const index = indexOfPluginBingeMatch(
+    group,
+    (Array.isArray(streams) ? streams : []).map((stream) => streamBingeGroup(stream))
+  );
+  return index == null ? null : streams[index] || null;
 }
 
 function streamSearchableText(stream = {}) {
@@ -153,7 +178,7 @@ export function selectAutoPlayStream(streams, options = {}) {
   const filename = (stream) =>
     stream?.behaviorHints?.filename || stream?.raw?.behaviorHints?.filename;
   const preciseCandidates = list.filter(
-    (stream) => !stream.externalUrl && !stream.raw?.externalUrl && isPlayableStream(stream)
+    (stream) => (!externalUrlOf(stream) || isNuvioAppLink(stream)) && isPlayableStream(stream)
   );
   const group = String(options.preferredBingeGroup || "").trim();
   if (options.filenameOnlyFallback && options.preferredFilename) {
@@ -173,6 +198,12 @@ export function selectAutoPlayStream(streams, options = {}) {
             String(options.preferredInfoHash).toLowerCase()
         ));
     if (match) return match;
+    // A plugin keeps its provider/variant when the episode title changes: match the
+    // saved token group, not only the exact string.
+    if (!sameGroup.length) {
+      const pluginMatch = findPluginBingeGroupMatchStream(preciseCandidates, group);
+      if (pluginMatch) return pluginMatch;
+    }
   }
   const mode = normalizeMode(options.mode);
   const source = normalizeSource(options.source);
@@ -199,13 +230,14 @@ export function selectAutoPlayStream(streams, options = {}) {
     return null;
   }
 
-  // Android gives an exact binge-group match priority over the normal mode,
-  // including MANUAL. In bingeGroupOnly mode, a miss must open the picker.
+  // Android gives a binge-group match priority over the normal mode, including MANUAL,
+  // and searches every stream, not just the source-filtered candidates. In bingeGroupOnly
+  // mode, a miss must open the picker.
   const preferredBingeGroup = String(options.preferredBingeGroup || "").trim();
   if (options.preferBingeGroupInSelection && preferredBingeGroup) {
-    const bingeGroupMatch = candidates.find(
-      (stream) => streamBingeGroup(stream) === preferredBingeGroup && isPlayableStream(stream)
-    );
+    const bingeGroupMatch =
+      preciseCandidates.find((stream) => streamBingeGroup(stream) === preferredBingeGroup) ||
+      findPluginBingeGroupMatchStream(preciseCandidates, preferredBingeGroup);
     if (bingeGroupMatch) {
       return bingeGroupMatch;
     }
@@ -224,6 +256,11 @@ export function selectAutoPlayStream(streams, options = {}) {
 
   // REGEX_MATCH
   const pattern = String(options.regexPattern || "").trim();
+  // An empty or unusable pattern matches everything as /(?:)/. Android's
+  // StreamAutoPlayPolicy treats that as unconfigured, so no stream is picked.
+  if (!isRegexSelectionConfigured(pattern)) {
+    return null;
+  }
   let includeRegex;
   try {
     includeRegex = new RegExp(pattern, "i");

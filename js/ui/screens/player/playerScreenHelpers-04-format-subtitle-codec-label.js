@@ -333,7 +333,9 @@ export function getBitmapSubtitleSupportState(track = {}) {
 }
 
 export function getTx3gSubtitleSupportState(track = {}) {
-  if (!isTx3gSubtitleTrack(track) || !Environment.isTizen()) {
+  // ASS/SSA is not exposed by AVPlay either. On Tizen those tracks use the
+  // same local extractor as TX3G, so they share its service requirements.
+  if ((!isTx3gSubtitleTrack(track) && !isTizenAssEmbeddedSubtitleTrack(track)) || !Environment.isTizen()) {
     return { supported: true, unsupportedReason: null };
   }
 
@@ -357,6 +359,12 @@ export function getEmbeddedSubtitleSupportState(track = {}) {
     return {
       supported: false,
       unsupportedReason: track?.unsupportedReason || "tx3g-runtime"
+    };
+  }
+  if (isTizenAssEmbeddedSubtitleTrack(track) && track?.supported === false) {
+    return {
+      supported: false,
+      unsupportedReason: track?.unsupportedReason || "tizen-ass"
     };
   }
   return getTx3gSubtitleSupportState(track);
@@ -385,8 +393,29 @@ export function isTizenSubRipEmbeddedSubtitleTrack(track = {}) {
   return Environment.isTizen() && isSubRipSubtitleTrack(track);
 }
 
+export function isTizenAssEmbeddedSubtitleTrack(track = {}) {
+  return (
+    Environment.isTizen() &&
+    isAssSubtitleCodec(track?.codec || track?.subtitleCodec || track?.codec_name || track?.codecId || track?.format)
+  );
+}
+
+/**
+ * Android draws every text subtitle with the chosen appearance, so text tracks use the HTML overlay.
+ * Bitmap tracks (PGS) and tracks whose kind is unknown keep the TV renderer, which can draw them.
+ */
+export function autoSubtitleRenderMode(track) {
+  return track && !getEmbeddedBitmapSubtitleFormat(track) ? "html" : "native";
+}
+
 export function isTizenEmbeddedTextSubtitleFallbackTrack(track = {}) {
   return isTizenTx3gEmbeddedSubtitleTrack(track) || isTizenSubRipEmbeddedSubtitleTrack(track);
+}
+
+// Text tracks the local Tizen extractor can read by text-stream ordinal.
+// AVPlay does not expose ASS/SSA at all, so these tracks need that path.
+export function isTizenEmbeddedTextExtractorTrack(track = {}) {
+  return isTizenSubRipEmbeddedSubtitleTrack(track) || isTizenAssEmbeddedSubtitleTrack(track);
 }
 
 export function isAssSubtitleCodec(value) {
@@ -394,10 +423,11 @@ export function isAssSubtitleCodec(value) {
   if (!text) {
     return false;
   }
-  // Matroska codec id (S_TEXT/ASS|SSA), MIME aliases, and short codec names
-  // (ass|ssa) reported by ffprobe / the companion tracks endpoint.
+  // Matroska codec id (S_TEXT/ASS|SSA, or the deprecated S_ASS|S_SSA of old files, as
+  // Android isMatroskaAssCodec), MIME aliases, and short codec names (ass|ssa) reported
+  // by ffprobe / the companion tracks endpoint.
   return (
-    /^S_TEXT\/(?:ASS|SSA)$/i.test(text) ||
+    /^S_(?:TEXT\/)?(?:ASS|SSA)$/i.test(text) ||
     /^(?:text\/x-ass|application\/x-ass|text\/x-ssa|application\/x-ssa)$/i.test(text) ||
     /^(?:ass|ssa|advanced substation alpha|substation alpha)$/i.test(text)
   );
@@ -466,7 +496,69 @@ export function getAudioTrackSupportState(track = {}) {
   const supported = !isUnsupportedWebOsAudioTrack(track);
   return {
     supported,
-    canTryAudioConversion: !supported && Environment.isWebOS() && /dts|true[\s_-]*hd/i.test(getWebOsAudioTrackCompatibilityText(track)),
+    canTryAudioConversion:
+      !supported && Environment.isWebOS() && /dts|true[\s_-]*hd|flac/i.test(getWebOsAudioTrackCompatibilityText(track)),
     unsupportedReason: supported ? null : "codec"
   };
+}
+
+// Android TrackInfo.subtitleFormatBadge: only the formats that matter to a viewer get a badge,
+// ASS for styled text and PGS, VobSub or DVB for image subtitles; other codecs show nothing.
+const SUBTITLE_FORMAT_BADGES = new Map([
+  ...[
+    "ass",
+    "ssa",
+    "textass",
+    "textssa",
+    "textxass",
+    "textxssa",
+    "applicationass",
+    "applicationssa",
+    "applicationxass",
+    "applicationxssa",
+    "advancedsubstationalpha",
+    "substationalpha"
+  ].map((key) => [key, "ASS"]),
+  ...["pgs", "hdmvpgs", "hdmvpgssubtitle", "pgssub", "applicationpgs"].map((key) => [key, "PGS"]),
+  ...["vobsub", "dvdsubtitle", "dvdsub", "applicationxvobsub", "applicationvobsub"].map((key) => [key, "VobSub"]),
+  ...["dvb", "dvbsub", "dvbsubs", "dvbsubtitle", "applicationdvbsubs", "applicationdvbsubtitle"].map((key) => [key, "DVB"])
+]);
+
+export function getSubtitleFormatBadge(track = {}) {
+  const codecs = [
+    track?.bitmapSubtitleFormat,
+    track?.codec,
+    track?.subtitleCodec,
+    track?.codec_name,
+    track?.codecId,
+    track?.codec_id,
+    track?.codecs,
+    track?.format,
+    track?.raw?.codec,
+    track?.raw?.codec_name,
+    track?.raw?.codecId
+  ];
+  for (const codec of codecs) {
+    // Matroska ids (S_TEXT/ASS, S_HDMV/PGS, S_VOBSUB, S_DVBSUB), MIME types and ffprobe names.
+    const key = String(codec || "")
+      .trim()
+      .toLowerCase()
+      .replace(/^s_/, "")
+      .replace(/[^a-z0-9]/g, "");
+    const badge = SUBTITLE_FORMAT_BADGES.get(key);
+    if (badge) {
+      return badge;
+    }
+  }
+  return null;
+}
+
+/** Android Subtitle.subtitleFormatBadge: add-on and stream subtitles get ASS for an .ass/.ssa file. */
+export function getAddonSubtitleFormatBadge(subtitle = {}) {
+  const path = String(subtitle?.url || "")
+    .split("#")[0]
+    .split("?")[0]
+    .replace(/\/+$/, "")
+    .toLowerCase();
+  return path.endsWith(".ass") || path.endsWith(".ssa") ? "ASS" : null;
 }

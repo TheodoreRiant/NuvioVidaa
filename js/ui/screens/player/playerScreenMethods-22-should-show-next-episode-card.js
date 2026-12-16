@@ -1,5 +1,7 @@
 /* eslint-disable no-unused-vars */
 import * as internals from "./playerScreenContext.js";
+import { scraperIdFromPluginBingeGroup } from "../../../core/streams/pluginBingeGroup.js";
+import { postCreditsSkipStartSeconds } from "./playerNextEpisodeRules.js";
 
 export function createPlayerScreenMethods22() {
   const {
@@ -76,7 +78,7 @@ export function createPlayerScreenMethods22() {
       ) {
         return false;
       }
-      const settings = PlayerSettingsStore.get();
+      const settings = PlayerSettingsStore.getSnapshot();
       return shouldShowNextEpisodeCardRule({
         positionSeconds: position,
         durationSeconds: duration,
@@ -106,33 +108,40 @@ export function createPlayerScreenMethods22() {
       if (!this.isNaturalPlaybackCompletionEligible(durationSeconds)) {
         return false;
       }
-      const settings = PlayerSettingsStore.get();
+      const settings = PlayerSettingsStore.getSnapshot();
       const leadSeconds = Math.min(30, Math.max(10, Number(settings.streamAutoPlayTimeoutSeconds) || 0));
+      const postCreditsSkipStart = postCreditsSkipStartSeconds(settings.skipIntroEnabled ? this.skipIntervals : [], durationSeconds);
       return (
         this.getNextEpisodeCardThresholdReached(currentSeconds + leadSeconds, durationSeconds) ||
-        durationSeconds - currentSeconds <= leadSeconds
+        durationSeconds - currentSeconds <= leadSeconds ||
+        (postCreditsSkipStart != null && currentSeconds + leadSeconds >= postCreditsSkipStart)
       );
     },
-    getStreamCacheKey(videoId, itemType, season = null, episode = null) {
+    getStreamCacheKey(videoId, itemType, season = null, episode = null, preferredPluginOnly = false) {
       const normalizedVideoId = String(videoId || "").trim();
       if (!normalizedVideoId) {
         return "";
       }
-      return JSON.stringify([
-        normalizeItemType(itemType || this.params?.itemType || "movie"),
-        normalizedVideoId,
-        season == null ? null : Number(season),
-        episode == null ? null : Number(episode)
-      ]);
+      return (
+        JSON.stringify([
+          normalizeItemType(itemType || this.params?.itemType || "movie"),
+          normalizedVideoId,
+          season == null ? null : Number(season),
+          episode == null ? null : Number(episode)
+        ]) + (preferredPluginOnly === true ? "|pluginOnly" : "")
+      );
     },
-    getCachedPlayableStreamsForVideo(videoId, itemType, season = null, episode = null) {
-      const cacheKey = this.getStreamCacheKey(videoId, itemType, season, episode);
+    getCachedPlayableStreamsForVideo(videoId, itemType, season = null, episode = null, preferredPluginOnly = false) {
+      const cacheKey = this.getStreamCacheKey(videoId, itemType, season, episode, preferredPluginOnly);
       const cache = this.streamCandidatesByVideoId || (this.streamCandidatesByVideoId = new Map());
       if (!cacheKey || !cache.has(cacheKey)) {
         return null;
       }
       const cached = cache.get(cacheKey);
       return Array.isArray(cached) ? cached.map((stream) => ({ ...stream })) : [];
+    },
+    isNextEpisodeStreamPrefetchPluginOnly() {
+      return Boolean(scraperIdFromPluginBingeGroup(this.getCurrentStreamBingeGroup()));
     },
     hasCachedPlayableStreamsForNextEpisode(nextEpisode = this.resolveNextEpisodeInfo()) {
       if (!nextEpisode?.videoId || nextEpisode.hasAired === false) {
@@ -142,7 +151,8 @@ export function createPlayerScreenMethods22() {
         nextEpisode.videoId,
         this.params?.itemType || "series",
         nextEpisode.season,
-        nextEpisode.episode
+        nextEpisode.episode,
+        this.isNextEpisodeStreamPrefetchPluginOnly()
       );
       return Array.isArray(cached) && cached.length > 0;
     },
@@ -152,20 +162,43 @@ export function createPlayerScreenMethods22() {
       if (!nextEpisode?.videoId || !isSeriesItemType(itemType) || nextEpisode.hasAired === false) {
         return;
       }
-      if (!force && !this.shouldPrefetchNextEpisodeStreams()) {
+      // Android searches ahead only with "Preload Next Episode Sources" on.
+      if (!force && (PlayerSettingsStore.getSnapshot().preloadNextEpisodeSources !== true || !this.shouldPrefetchNextEpisodeStreams())) {
         return;
       }
-      const cacheKey = this.getStreamCacheKey(nextEpisode.videoId, itemType, nextEpisode.season, nextEpisode.episode);
+      const priorityBingeGroup = this.getCurrentStreamBingeGroup();
+      const preferredPluginOnly = Boolean(scraperIdFromPluginBingeGroup(priorityBingeGroup));
+      // The prefetch stores plugin-only searches under their own key, and the
+      // card render must use that same key or it restarts the finished search
+      // forever (a frozen main thread).
+      const cacheKey = this.getStreamCacheKey(nextEpisode.videoId, itemType, nextEpisode.season, nextEpisode.episode, preferredPluginOnly);
       const loadPromises = this.streamCandidatesLoadPromises || (this.streamCandidatesLoadPromises = new Map());
       if (
-        this.getCachedPlayableStreamsForVideo(nextEpisode.videoId, itemType, nextEpisode.season, nextEpisode.episode) ||
+        this.getCachedPlayableStreamsForVideo(
+          nextEpisode.videoId,
+          itemType,
+          nextEpisode.season,
+          nextEpisode.episode,
+          preferredPluginOnly
+        ) ||
         loadPromises.has(cacheKey)
       ) {
         return;
       }
+      // One prefetch per next episode and search mode, like Android's
+      // nextEpisodePreloadTriggered; an empty answer must not start it again.
+      if (!force && this.nextEpisodePrefetchAttemptedKey === cacheKey) {
+        return;
+      }
+      if (!force) {
+        this.nextEpisodePrefetchAttemptedKey = cacheKey;
+      }
       void this.getPlayableStreamsForVideo(nextEpisode.videoId, itemType, {
         season: nextEpisode.season,
-        episode: nextEpisode.episode
+        episode: nextEpisode.episode,
+        // Match the search the player will run when the episode actually starts.
+        priorityBingeGroup,
+        preferredPluginOnly
       })
         .then(() => this.renderNextEpisodeCard())
         .catch((error) => console.warn("Next episode stream prefetch failed", error));
@@ -183,16 +216,12 @@ export function createPlayerScreenMethods22() {
       this.renderNextEpisodeCard();
     },
     resetNextEpisodeCardCycle({ render = true } = {}) {
-      const hadState =
-        this.nextEpisodeCardTriggered ||
-        this.nextEpisodeCardDismissed ||
-        this.nextEpisodeBackExitArmed ||
-        this.controlFocusZone === "nextEpisode";
+      const hadState = this.nextEpisodeCardTriggered || this.nextEpisodeBackExitArmed || this.controlFocusZone === "nextEpisode";
       if (!hadState) {
         return false;
       }
       this.nextEpisodeCardTriggered = false;
-      this.nextEpisodeCardDismissed = false;
+      // Seeking back keeps a dismissal, like Android's postPlayDismissedForCurrentEpisode.
       this.nextEpisodeBackExitArmed = false;
       if (this.controlFocusZone === "nextEpisode") {
         this.controlFocusZone = this.controlsVisible && this.isSeekBarAvailable() ? "progress" : "buttons";

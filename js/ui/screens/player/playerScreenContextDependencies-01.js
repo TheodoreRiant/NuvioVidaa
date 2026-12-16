@@ -98,9 +98,15 @@ import { renderLoadingIndicator } from "../../components/loadingIndicator.js";
 
 import { DirectDebridResolver } from "../../../core/debrid/directDebridResolver.js";
 
+import { UsenetResolver } from "../../../core/usenet/usenetResolver.js";
+
 import { DebridStreamPresentation } from "../../../core/debrid/directDebridStreamPresentation.js";
 
 import { TrackingScrobbleService } from "../../../data/repository/trackingScrobbleService.js";
+
+import { recordDistinctPluginPlay } from "../../../core/player/pluginProviderPlayRecorder.js";
+
+import { resolveHdrSubtitleStyle } from "../../../core/player/hdrSubtitleStyle.js";
 
 import { WebOsEngineFsResolver } from "../../../core/p2p/webosEngineFsResolver.js";
 
@@ -399,8 +405,11 @@ export {
   Router,
   renderLoadingIndicator,
   DirectDebridResolver,
+  UsenetResolver,
   DebridStreamPresentation,
   TrackingScrobbleService,
+  recordDistinctPluginPlay,
+  resolveHdrSubtitleStyle,
   WebOsEngineFsResolver,
   TizenStreamingServerResolver,
   TizenEngineFsService,

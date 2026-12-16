@@ -1,4 +1,5 @@
 import { createPlaybackProxyRedirectTrace } from "../playbackProxyRedirectTrace.js";
+import { normalizeHttpHeaderEntries } from "../../core/player/httpHeaderValidation.js";
 import { TizenEngineFsService } from "./tizenEngineFsService.js";
 
 const NATIVE_AVPLAY_REQUEST_HEADERS = new Set(["cookie", "user-agent"]);
@@ -7,14 +8,7 @@ const BROWSER_HLS_ENGINES = new Set(["hls.js", "native-hls"]);
 const HOP_BY_HOP_HEADERS = new Set(["connection", "content-length", "host", "range", "transfer-encoding"]);
 
 function normalizeHeaderEntries(headers = {}) {
-  if (!headers || typeof headers !== "object") {
-    return [];
-  }
-  return Object.entries(headers)
-    .map(([key, value]) => [String(key || "").trim(), String(value ?? "").trim()])
-    .filter(([key, value]) => key && value)
-    .filter(([key]) => !HOP_BY_HOP_HEADERS.has(key.toLowerCase()))
-    .filter(([key, value]) => !key.includes("\r") && !key.includes("\n") && !value.includes("\r") && !value.includes("\n"));
+  return normalizeHttpHeaderEntries(headers, HOP_BY_HOP_HEADERS);
 }
 
 function parseHttpUrl(value = "") {
@@ -83,7 +77,10 @@ export const TizenPlaybackProxy = {
 
   async resolve(sourceUrl = "", headers = {}, options = {}) {
     const originalUrl = String(sourceUrl || "").trim();
-    if (!this.requiresProxy(originalUrl, headers, options)) {
+    // forceProxy: AVPlay could not start the source directly (e.g. a server
+    // that sends lowercase Content-Range); the proxy rewrites the headers.
+    const forced = options?.forceProxy === true && Boolean(parseHttpUrl(originalUrl)) && !isLocalProxyUrl(originalUrl);
+    if (!forced && !this.requiresProxy(originalUrl, headers, options)) {
       return { status: "not-required", url: originalUrl, proxied: false };
     }
 

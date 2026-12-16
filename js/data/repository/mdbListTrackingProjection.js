@@ -1,4 +1,4 @@
-import { mdbAliases, mdbContentId, invalidMdbTracking } from "./mdbListTrackingCodec.js";
+import { mdbAliases, mdbContentId } from "./mdbListTrackingCodec.js";
 
 // Build aliases once per snapshot, rather than scanning the watched library per episode.
 export function normalizeMdbSnapshot(snapshot) {
@@ -21,13 +21,13 @@ export function normalizeMdbSnapshot(snapshot) {
       group.keys.add(key);
     }
   }
+  // MDBList can return different provider ids for the same title across rows;
+  // Android TV keeps the newest row's ids and merges the rest instead of
+  // failing the whole snapshot.
   function merge(group, ids, media) {
-    for (const [key, id] of Object.entries(ids)) {
-      if (group.ids[key] != null && group.ids[key] !== id) invalidMdbTracking();
-      group.ids[key] = id;
-    }
+    for (const [key, id] of Object.entries(ids)) group.ids[key] = id;
     for (const [key, value] of Object.entries(media))
-      if (key !== "ids" && value) group.media[key] ||= value;
+      if (key !== "ids" && value) group.media[key] = value;
   }
   const normalize = (rows) => {
     const unique = new Map();
@@ -46,6 +46,36 @@ export function normalizeMdbSnapshot(snapshot) {
     playback: normalize(snapshot.playback)
   };
 }
+// Android buildShowIdSiblings: rows that share any alias belong to the same
+// show, so the calendar can follow one season entry only once.
+export function buildMdbShowIdSiblings(snapshot = {}) {
+  const groups = new Map();
+  const merged = {};
+  for (const row of [...(snapshot.watched || []), ...(snapshot.playback || [])]) {
+    if (row.type === "movie" || !row.media?.ids) continue;
+    const aliases = Array.from(
+      new Set(
+        mdbAliases(row.media.ids)
+          .map((alias) => String(alias).toLowerCase())
+          .filter(Boolean)
+      )
+    );
+    if (aliases.length <= 1) continue;
+    const group = new Set();
+    for (const alias of aliases) {
+      const existing = groups.get(alias);
+      if (!existing) continue;
+      existing.forEach((value) => group.add(value));
+    }
+    aliases.forEach((alias) => group.add(alias));
+    aliases.forEach((alias) => groups.set(alias, group));
+  }
+  groups.forEach((group, alias) => {
+    if (group.size > 1) merged[alias] = Array.from(group).filter((value) => value !== alias);
+  });
+  return merged;
+}
+
 export function projectMdbTracking(snapshot) {
   const watchedItems = [],
     historyItems = [],
@@ -127,5 +157,12 @@ export function projectMdbTracking(snapshot) {
       continue;
     playbackItems.push(base(row, row.progress, "mdblist_playback"));
   }
-  return { watchedItems, historyItems, playbackItems, watchedShowSeedItems, hiddenById };
+  return {
+    watchedItems,
+    historyItems,
+    playbackItems,
+    watchedShowSeedItems,
+    hiddenById,
+    showIdSiblings: buildMdbShowIdSiblings(snapshot)
+  };
 }

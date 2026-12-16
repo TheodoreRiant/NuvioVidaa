@@ -6,6 +6,7 @@ import vm from "node:vm";
 test("poster settings are read once per layout, stay fresh, and preserve card markup", async () => {
   let reads = 0;
   let pattern = "https://posters.example/a/{imdb_id}";
+  let locale = "it";
   const context = vm.createContext({
     LayoutPreferences: {
       get() {
@@ -14,6 +15,8 @@ test("poster settings are read once per layout, stay fresh, and preserve card ma
       }
     },
     Router: { getCurrent: () => "home" },
+    I18n: { getLocale: () => locale },
+    Platform: { isTizen: () => false, isWebOS: () => false },
     isCollectionFolderItem: () => false,
     normalizeCatalogItem: (item) => item,
     firstNonEmpty: (...values) => values.find(Boolean) || "",
@@ -25,7 +28,8 @@ test("poster settings are read once per layout, stay fresh, and preserve card ma
     escapeAttribute: String,
     buildLazyImageAttributes: (src, { defer = false } = {}) =>
       defer ? `data-src="${src}"` : `src="${src}"`,
-    getTvRuntimePerformanceProfile: () => ({ isTvRuntime: false })
+    getTvRuntimePerformanceProfile: () => ({ isTvRuntime: false }),
+    isMediaServerResumeRow: () => false
   });
   const poster = await readFile(
     new URL("../../../core/poster/customPoster.js", import.meta.url),
@@ -86,6 +90,42 @@ test("poster settings are read once per layout, stay fresh, and preserve card ma
   assert.ok(
     !refreshed.includes("https://posters.example/a/"),
     "a later render must read current profile settings"
+  );
+
+  // Home's row cache: an unchanged row is neither rebuilt nor sent to the parser.
+  let built = 0;
+  const watched = new Set();
+  const cached = {
+    ...options,
+    rowMarkupCache: new WeakMap(),
+    watchedTitleIds: watched,
+    createPosterCardMarkup: (...args) => (built++, api.createPosterCardMarkup(...args))
+  };
+  context.unchangedHomeRowMarkup = (rowKey) => `<stub ${rowKey}>`;
+  const first = api.renderModernHomeLayout(cached);
+  assert.equal(built, 20);
+  assert.equal(first.domMarkup, first.markup, "nothing is mounted yet");
+  const second = api.renderModernHomeLayout({ ...cached, mountedRowMarkups: first.rowMarkups });
+  assert.equal(built, 20, "an unchanged row must not be rebuilt");
+  assert.equal(second.markup, first.markup);
+  assert.ok(second.domMarkup.includes("<stub ") && !second.domMarkup.includes("Title 0"));
+  api.renderModernHomeLayout({ ...cached, watchedTitleIds: new Set() });
+  assert.equal(built, 40, "new watched state must rebuild the row");
+  const sameWatched = new Set();
+  api.renderModernHomeLayout({ ...cached, watchedTitleIds: sameWatched });
+  assert.equal(built, 60);
+  locale = "en";
+  api.renderModernHomeLayout({ ...cached, watchedTitleIds: sameWatched });
+  assert.equal(built, 80, "a language change must rebuild the row's translated labels");
+  locale = "it";
+  pattern = "https://posters.example/c/{imdb_id}";
+  assert.ok(api.renderModernHomeLayout(cached).markup.includes("https://posters.example/c/tt0"));
+  const moreItems = structuredClone(options.rows);
+  assert.ok(
+    api
+      .renderModernHomeLayout({ ...cached, rows: moreItems, mountedRowMarkups: first.rowMarkups })
+      .domMarkup.includes("Title 0"),
+    "a refreshed item list is rendered and parsed again"
   );
 });
 
@@ -230,4 +270,37 @@ test("landscape artwork stays unobscured until the card trailer is revealed", as
       }
     }
   }
+});
+
+test("catalog normalization separates card and hero artwork and survives enrichment (#1999)", async () => {
+  const source = await readFile(
+    new URL("./homeScreenHelpers-08-partition-continue-watching-rows.js", import.meta.url),
+    "utf8"
+  );
+  const context = vm.createContext({
+    firstNonEmpty: (...values) => values.find(Boolean) || "",
+    prettyId: String,
+    parseRuntimeMinutes: Number,
+    resolveImdbRating: () => null
+  });
+  vm.runInContext(
+    source.slice(source.indexOf("export function normalizeCatalogItem")).replace(/^export /gm, ""),
+    context
+  );
+  const normalize = context.normalizeCatalogItem;
+
+  const backgroundOnly = normalize({ id: "a", poster: "poster.jpg", background: "hero.jpg" });
+  assert.equal(backgroundOnly.landscapePoster, "");
+  assert.equal(backgroundOnly.background, "hero.jpg");
+
+  const landscapeOnly = normalize({ id: "a", poster: "poster.jpg", landscapePoster: "wide.jpg" });
+  assert.equal(landscapeOnly.background, "wide.jpg");
+
+  const enriched = normalize({
+    ...normalize({ id: "a", poster: "poster.jpg" }),
+    background: "hero.jpg"
+  });
+  assert.equal(enriched.background, "hero.jpg");
+  assert.equal(enriched.frozenBackdropUrl, "poster.jpg");
+  assert.equal(enriched.landscapePoster, "");
 });

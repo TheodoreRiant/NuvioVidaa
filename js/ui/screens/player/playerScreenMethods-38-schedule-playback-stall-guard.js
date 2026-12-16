@@ -1,6 +1,11 @@
 /* eslint-disable no-unused-vars */
 import * as internals from "./playerScreenContext.js";
 
+// Android keeps the same player buffering/retrying while the network is slow.
+// Reopening a live AVPlay session costs a full 4K reopen and seek, so give the
+// native session this extra window before falling back to stream recovery.
+const TIZEN_AVPLAY_ALIVE_STALL_EXTENSION_MS = 60000;
+
 export function createPlayerScreenMethods38() {
   const {
     PlayerController,
@@ -15,7 +20,7 @@ export function createPlayerScreenMethods38() {
   } = internals;
 
   return {
-    schedulePlaybackStallGuard({ timeoutMs: timeoutOverrideMs = null } = {}) {
+    schedulePlaybackStallGuard({ timeoutMs: timeoutOverrideMs = null, tizenAvPlayStallExtensions = 0 } = {}) {
       this.clearPlaybackStallGuard();
       if (this.isExternalFrameMode() || !this.activePlaybackUrl) {
         return;
@@ -27,7 +32,12 @@ export function createPlayerScreenMethods38() {
           : this.getPlaybackStallTimeoutMs({ startup });
       this.playbackStallTimer = setTimeout(async () => {
         this.playbackStallTimer = null;
-        if (this.isExternalFrameMode() || !this.loadingVisible || !this.activePlaybackUrl) {
+        if (
+          this.isExternalFrameMode() ||
+          (!this.loadingVisible && !this.bufferingActive) ||
+          (!startup && this.paused) ||
+          !this.activePlaybackUrl
+        ) {
           return;
         }
 
@@ -49,6 +59,8 @@ export function createPlayerScreenMethods38() {
         }
         if (readyState >= 3 && !startup) {
           this.loadingVisible = false;
+          this.bufferingActive = false;
+          this.clearBufferingSpinnerTimer?.();
           this.updateLoadingVisibility();
           this.updateUiTick();
           return;
@@ -117,11 +129,32 @@ export function createPlayerScreenMethods38() {
           return;
         }
 
+        if (startup && this.retryTizenAvPlayThroughLocalProxy?.()) {
+          return;
+        }
+
         const currentPlaybackEngine = String(PlayerController.playbackEngine || "");
         const playbackEngineValidated = !startup && this.isPlaybackEngineValidated();
         let skipAutomaticPlaybackRecovery = false;
 
         if (playbackEngineValidated) {
+          const tizenAvPlayState =
+            Environment.isTizen() && currentPlaybackEngine === "tizen-avplay" && typeof PlayerController.getAvPlayState === "function"
+              ? String(PlayerController.getAvPlayState() || "").toUpperCase()
+              : "";
+          if (tizenAvPlayState === "PLAYING" && Number(tizenAvPlayStallExtensions || 0) < 1) {
+            console.warn("Tizen AVPlay session is still playing while buffering; deferring stream reopen", {
+              url: this.activePlaybackUrl,
+              engine: currentPlaybackEngine,
+              state: tizenAvPlayState,
+              extensionMs: TIZEN_AVPLAY_ALIVE_STALL_EXTENSION_MS
+            });
+            this.schedulePlaybackStallGuard({
+              timeoutMs: TIZEN_AVPLAY_ALIVE_STALL_EXTENSION_MS,
+              tizenAvPlayStallExtensions: Number(tizenAvPlayStallExtensions || 0) + 1
+            });
+            return;
+          }
           if (this.recoverValidatedPlaybackOnStall()) {
             return;
           }
@@ -261,6 +294,8 @@ export function createPlayerScreenMethods38() {
         }
 
         this.loadingVisible = false;
+        this.bufferingActive = false;
+        this.clearBufferingSpinnerTimer?.();
         this.paused = true;
         this.dismissPauseOverlay();
         this.updateLoadingVisibility();

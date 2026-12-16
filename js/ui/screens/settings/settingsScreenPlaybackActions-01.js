@@ -1,3 +1,10 @@
+import {
+  SOURCE_FALLBACK_MAX_SOURCES_MAX,
+  SOURCE_FALLBACK_MAX_SOURCES_MIN,
+  SOURCE_STARTUP_TIMEOUT_SECONDS_MAX,
+  SOURCE_STARTUP_TIMEOUT_SECONDS_MIN,
+  SOURCE_STARTUP_TIMEOUT_SECONDS_STEP
+} from "../../../core/player/sourceFallback.js";
 /* eslint-disable no-unused-vars */
 import * as internals from "./settingsScreenContext.js";
 
@@ -18,8 +25,13 @@ export function registerPlaybackActionsPart01(model) {
     t,
     arePluginsSupported
   } = internals;
-  this.actionMap.set("playback:toggle:general", () => {
-    this.toggleExpandedSection("playback", "general");
+  for (const group of ["stream", "upNext", "skip"]) {
+    this.actionMap.set(`playback:toggle:${group}`, () => {
+      this.toggleExpandedSection("playback", group);
+    });
+  }
+  this.actionMap.set("playback:toggle:interface", () => {
+    this.toggleExpandedSection("playback", "interface");
   });
   this.actionMap.set("playback:toggle:audio", () => {
     this.toggleExpandedSection("playback", "audio");
@@ -85,30 +97,23 @@ export function registerPlaybackActionsPart01(model) {
       }
     });
   });
-  this.actionMap.set("playback:trailer", () => {
-    PlayerSettingsStore.set({ trailerAutoplay: !PlayerSettingsStore.get().trailerAutoplay });
-  });
-  this.actionMap.set("playback:trailerDelay", () =>
-    this.openOptionDialog({
-      title: t("audio_trailer_delay", {}, "Trailer delay"),
-      options: Array.from({ length: 16 }, (_, value) => ({
-        id: String(value),
-        label: `${value}s`
-      })),
-      selectedId: String(model.player.trailerDelaySeconds ?? 7),
-      returnFocusKey: "playback:trailerDelay",
-      onSelect: (option) => PlayerSettingsStore.set({ trailerDelaySeconds: Number(option.id) })
-    })
-  );
   this.actionMap.set("playback:skipIntro", () => {
     PlayerSettingsStore.set({ skipIntroEnabled: !PlayerSettingsStore.get().skipIntroEnabled });
   });
   const togglePlayerSetting = (focusKey, field) =>
     this.actionMap.set(focusKey, () => PlayerSettingsStore.set({ [field]: !PlayerSettingsStore.get()[field] }));
+  togglePlayerSetting("playback:preloadNextEpisode", "preloadNextEpisodeSources");
+  this.actionMap.set("playback:nextEpisodeFallback", () =>
+    PlayerSettingsStore.set({
+      streamAutoPlayNextEpisodeFallbackEnabled: PlayerSettingsStore.get().streamAutoPlayNextEpisodeFallbackEnabled === false
+    })
+  );
   togglePlayerSetting("playback:loadingOverlay", "loadingOverlayEnabled");
   togglePlayerSetting("playback:loadingStatus", "showPlayerLoadingStatus");
   togglePlayerSetting("playback:pauseOverlay", "pauseOverlayEnabled");
   togglePlayerSetting("playback:parentalGuide", "parentalGuideEnabled");
+  togglePlayerSetting("playback:chapters", "chaptersEnabled");
+  togglePlayerSetting("playback:chapterTitle", "chapterTitleEnabled");
   ["intro", "recap", "outro", "movie-credits"].forEach((type) =>
     this.actionMap.set(`playback:autoSkip:${type}`, () => {
       const current = PlayerSettingsStore.get().autoSkipSegmentTypes || [];
@@ -193,6 +198,45 @@ export function registerPlaybackActionsPart01(model) {
       returnFocusKey: "playback:autoStreamTimeout",
       onSelect: (option) => {
         PlayerSettingsStore.set({ streamAutoPlayTimeoutSeconds: Number(option.id) });
+      }
+    });
+  });
+  this.actionMap.set("playback:autoStreamFallback", () => {
+    PlayerSettingsStore.set({
+      streamAutoPlayFallbackOnFailure: !PlayerSettingsStore.get().streamAutoPlayFallbackOnFailure
+    });
+  });
+  this.actionMap.set("playback:autoStreamFallbackMaxSources", () => {
+    const options = [];
+    for (let count = SOURCE_FALLBACK_MAX_SOURCES_MIN; count <= SOURCE_FALLBACK_MAX_SOURCES_MAX; count += 1) {
+      options.push({ id: count, label: String(count) });
+    }
+    this.openOptionDialog({
+      title: t("autoplay_fallback_max_sources", {}, "Sources to try on failure"),
+      options,
+      selectedId: PlayerSettingsStore.get().streamAutoPlayFallbackMaxSources,
+      returnFocusKey: "playback:autoStreamFallbackMaxSources",
+      onSelect: (option) => {
+        PlayerSettingsStore.set({ streamAutoPlayFallbackMaxSources: Number(option.id) });
+      }
+    });
+  });
+  this.actionMap.set("playback:autoStreamFallbackTimeout", () => {
+    const options = [];
+    for (
+      let seconds = SOURCE_STARTUP_TIMEOUT_SECONDS_MIN;
+      seconds <= SOURCE_STARTUP_TIMEOUT_SECONDS_MAX;
+      seconds += SOURCE_STARTUP_TIMEOUT_SECONDS_STEP
+    ) {
+      options.push({ id: seconds, label: t("autoplay_fallback_startup_timeout_value", [seconds], `${seconds}s`) });
+    }
+    this.openOptionDialog({
+      title: t("autoplay_fallback_startup_timeout", {}, "Time for a source to start"),
+      options,
+      selectedId: PlayerSettingsStore.get().streamAutoPlayFallbackStartupTimeoutSeconds,
+      returnFocusKey: "playback:autoStreamFallbackTimeout",
+      onSelect: (option) => {
+        PlayerSettingsStore.set({ streamAutoPlayFallbackStartupTimeoutSeconds: Number(option.id) });
       }
     });
   });

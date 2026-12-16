@@ -1,4 +1,5 @@
 import { buildNextFilename } from "../../../core/streams/filenameEpisodeMatcher.js";
+import { scraperIdFromPluginBingeGroup } from "../../../core/streams/pluginBingeGroup.js";
 /* eslint-disable no-unused-vars */
 import * as internals from "./playerScreenContext.js";
 
@@ -24,7 +25,8 @@ export function createPlayerScreenMethods23() {
     maybeAutoplayNextEpisode() {
       const isAvPlayPlayback = typeof PlayerController.isUsingAvPlay === "function" && PlayerController.isUsingAvPlay();
       const isVideoPaused = !isAvPlayPlayback && Boolean(PlayerController.video?.paused);
-      if (this.nextEpisodeLaunching || this.paused || isVideoPaused || !this.hasPresentedPlaybackFrame) {
+      // Android: a dismissed card keeps auto-play off until the episode really ends.
+      if (this.nextEpisodeLaunching || this.nextEpisodeCardDismissed || this.paused || isVideoPaused || !this.hasPresentedPlaybackFrame) {
         return false;
       }
 
@@ -34,7 +36,7 @@ export function createPlayerScreenMethods23() {
         return false;
       }
 
-      const settings = PlayerSettingsStore.get();
+      const settings = PlayerSettingsStore.getSnapshot();
       if (!settings.autoplayNextEpisode || !nextEpisode.hasAired) {
         this.nextEpisodeAutoplayAttemptedKey = "";
         return false;
@@ -95,7 +97,13 @@ export function createPlayerScreenMethods23() {
         return [];
       }
       const forceRefresh = options.forceRefresh === true;
-      const cacheKey = this.getStreamCacheKey(normalizedVideoId, normalizedType, options.season, options.episode);
+      const cacheKey = this.getStreamCacheKey(
+        normalizedVideoId,
+        normalizedType,
+        options.season,
+        options.episode,
+        options.preferredPluginOnly === true
+      );
       const cache = this.streamCandidatesByVideoId || (this.streamCandidatesByVideoId = new Map());
       if (!forceRefresh && cache.has(cacheKey)) {
         const cached = cache.get(cacheKey);
@@ -127,6 +135,10 @@ export function createPlayerScreenMethods23() {
           season: options.season ?? null,
           episode: options.episode ?? null,
           forceRefresh,
+          // Continuing a plugin series keeps the playing provider first and tries
+          // only it until it returns nothing.
+          priorityBingeGroup: options.priorityBingeGroup || null,
+          preferredPluginOnly: options.preferredPluginOnly === true,
           onChunk: (chunkResult) => {
             const chunkItems = flattenStreamGroups(chunkResult);
             if (!chunkItems.length) {
@@ -173,7 +185,7 @@ export function createPlayerScreenMethods23() {
       const currentStream = this.getCurrentStreamCandidate() || this.getStreamCandidateByUrl(this.activePlaybackUrl);
       return String(currentStream?.behaviorHints?.bingeGroup || currentStream?.raw?.behaviorHints?.bingeGroup || "").trim();
     },
-    async selectNextEpisodeStreamByAutoPlayPolicy(streamItems = [], settings = PlayerSettingsStore.get(), options = {}) {
+    async selectNextEpisodeStreamByAutoPlayPolicy(streamItems = [], settings = PlayerSettingsStore.getSnapshot(), options = {}) {
       if (!Array.isArray(streamItems) || !streamItems.length) {
         return null;
       }
@@ -182,7 +194,11 @@ export function createPlayerScreenMethods23() {
       const preferBingeGroup = Boolean(settings.streamAutoPlayPreferBingeGroupForNextEpisode);
       const shouldAutoSelectInManualMode = mode === "MANUAL" && (Boolean(settings.autoplayNextEpisode) || preferBingeGroup);
       const preferredBingeGroup = preferBingeGroup ? this.getCurrentStreamBingeGroup() : "";
-      const bingeGroupOnlyManualMode = shouldAutoSelectInManualMode && preferBingeGroup;
+      // Android: with "Fallback to first stream" off (or autoplay off) only the binge group may be picked.
+      const bingeGroupOnlyManualMode =
+        shouldAutoSelectInManualMode &&
+        (!settings.autoplayNextEpisode || settings.streamAutoPlayNextEpisodeFallbackEnabled === false) &&
+        preferBingeGroup;
       if (bingeGroupOnlyManualMode && !preferredBingeGroup && options.bingeGroupOnly) {
         return null;
       }
@@ -293,6 +309,8 @@ export function createPlayerScreenMethods23() {
       void this.getPlayableStreamsForVideo(nextEpisode.videoId, itemType, {
         season: nextEpisode.season,
         episode: nextEpisode.episode,
+        priorityBingeGroup: this.getCurrentStreamBingeGroup(),
+        preferredPluginOnly: Boolean(scraperIdFromPluginBingeGroup(this.getCurrentStreamBingeGroup())),
         onChunk
       })
         .then(async (streams) => {

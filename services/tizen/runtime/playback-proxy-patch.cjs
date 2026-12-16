@@ -1,6 +1,8 @@
 /* Transport repairs for the vendored EngineFS proxy. ES5 for TV service runtimes. */
 module.exports = function patchPlaybackProxy(source) {
   source = require("./proxy-redirect-report-patch.cjs")(source);
+  source = require("./playback-user-agent-fallback-patch.cjs")(source);
+  source = require("./playback-http2-fallback-patch.cjs")(source);
   if (source.indexOf("/* NUVIO_FIX_PROXY */") !== -1) return source;
 
   function replaceOnce(target, replacement) {
@@ -65,6 +67,14 @@ module.exports = function patchPlaybackProxy(source) {
       'if(result.body){result.body.on("error",function(error){res.destroy(error)})}',
       "var responseHeaders=makeHeaders(result.headers,proxyResHeaders);"
     ].join("")
+  );
+  // Samsung AVPlay matches response header names case-sensitively: with the
+  // lowercase names node-fetch produces it misses Content-Range, treats the
+  // MP4 as unseekable and reads it linearly instead of jumping to a trailing
+  // moov box. Send canonical casing (Content-Range, Content-Length, ...).
+  replaceOnce(
+    "res.writeHead(result.status,responseHeaders)",
+    'res.writeHead(result.status,Object.keys(responseHeaders).reduce(function(out,key){out[String(key).replace(/(^|-)([a-z])/g,function(_,dash,letter){return dash+letter.toUpperCase()})]=responseHeaders[key];return out},{}))'
   );
   return source + "\n/* NUVIO_FIX_PROXY */\n";
 };

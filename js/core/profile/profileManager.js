@@ -5,6 +5,9 @@ import { clearProfileLocalData } from "./profileLocalDataReset.js";
 const PROFILES_KEY = "profiles";
 const ACTIVE_PROFILE_ID_KEY = "activeProfileId";
 const REMEMBER_LAST_PROFILE_KEY = "rememberLastProfile";
+// Read by boot-guard.js before the app loads, so the key name is fixed.
+const STARTUP_SPLASH_ENABLED_KEY = "startupSplashEnabled";
+const CONFIRM_EXIT_ENABLED_KEY = "confirmExitEnabled";
 const HAS_EVER_SELECTED_PROFILE_KEY = "hasEverSelectedProfile";
 export const MAX_PROFILES = 6;
 const profileDataVersions = new Map();
@@ -26,11 +29,15 @@ async function removeLocalProfileData(id) {
   const { cancelProfileSettingsCloudSync } = await import("../../data/local/profileScopedStore.js");
   const { PluginStore } = await import("../../data/local/pluginStore.js");
   const { PluginCodeStore } = await import("../../data/local/pluginCodeStore.js");
+  const { HomeCatalogSnapshotStore } = await import("../../data/local/homeCatalogSnapshotStore.js");
   const { HomeCatalogSettingsSyncService } = await import("./homeCatalogSettingsSyncService.js");
   cancelProfileSettingsCloudSync(id);
   HomeCatalogSettingsSyncService.clearProfile(id);
   if (!(await PluginCodeStore.clearProfile(id))) {
     throw new Error("Profile plugin code removal failed");
+  }
+  if (!(await HomeCatalogSnapshotStore.clearProfile(id))) {
+    throw new Error("Profile home catalog cache removal failed");
   }
   if (SessionStore.accessToken !== sessionToken) throw new Error("Profile cleanup account changed");
   PluginStore.clearProfile(id);
@@ -114,7 +121,11 @@ export const ProfileManager = {
     const stored = LocalStore.get(PROFILES_KEY, null);
     if (Array.isArray(stored) && stored.length) {
       const normalized = stored.map((profile, index) => normalizeProfile(profile, index));
-      LocalStore.set(PROFILES_KEY, normalized);
+      // Only write back when normalization changed something; this runs on every
+      // profile lookup and a redundant setItem is a disk write on TV runtimes.
+      if (JSON.stringify(normalized) !== JSON.stringify(stored)) {
+        LocalStore.set(PROFILES_KEY, normalized);
+      }
       return normalized;
     }
     LocalStore.set(PROFILES_KEY, DEFAULT_PROFILES);
@@ -174,6 +185,23 @@ export const ProfileManager = {
 
   setRememberLastProfileEnabled(enabled) {
     LocalStore.set(REMEMBER_LAST_PROFILE_KEY, Boolean(enabled));
+  },
+
+  isStartupSplashEnabled() {
+    return LocalStore.get(STARTUP_SPLASH_ENABLED_KEY, true) !== false;
+  },
+
+  setStartupSplashEnabled(enabled) {
+    LocalStore.set(STARTUP_SPLASH_ENABLED_KEY, Boolean(enabled));
+  },
+
+  // Android ProfileDataStore.confirmExitEnabled: a device setting, off by default.
+  isConfirmExitEnabled() {
+    return LocalStore.get(CONFIRM_EXIT_ENABLED_KEY, false) === true;
+  },
+
+  setConfirmExitEnabled(enabled) {
+    LocalStore.set(CONFIRM_EXIT_ENABLED_KEY, Boolean(enabled));
   },
 
   hasEverSelectedProfile() {

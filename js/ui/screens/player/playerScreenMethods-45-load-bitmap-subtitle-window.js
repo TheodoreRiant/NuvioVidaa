@@ -1,6 +1,8 @@
 import { stripSubtitleSdh } from "../../../core/player/subtitleSdhFilter.js";
+import { createSubtitleRtlSession } from "../../../core/player/subtitleRtlFix.js";
 /* eslint-disable no-unused-vars */
 import * as internals from "./playerScreenContext.js";
+import { buildHtmlSubtitleCueIndex, findActiveHtmlSubtitleCues } from "./htmlSubtitleCueIndex.js";
 
 export function createPlayerScreenMethods45() {
   const {
@@ -286,7 +288,18 @@ export function createPlayerScreenMethods45() {
               textNode.className = "player-html-subtitle-text";
               const glyphNode = document.createElement("span");
               glyphNode.className = "player-html-subtitle-glyphs";
-              const normalizedLine = normalizeWebOsHtmlSubtitleText(cleanLine);
+              let normalizedLine = normalizeWebOsHtmlSubtitleText(cleanLine);
+              if (typeof createSubtitleRtlSession === "function") {
+                const rtlKey = `${this.htmlSubtitleSelectedId || this.selectedAddonSubtitleId || ""}:${
+                  this.selectedAddonSubtitleId ? "addon" : "builtin"
+                }`;
+                if (!this.subtitleRtlSession || this.subtitleRtlKey !== rtlKey) {
+                  this.subtitleRtlKey = rtlKey;
+                  this.subtitleRtlSession = createSubtitleRtlSession();
+                }
+                const rtlFixed = this.subtitleRtlSession.fixText(normalizedLine);
+                if (rtlFixed != null) normalizedLine = rtlFixed;
+              }
               shadowNode.textContent = normalizedLine;
               glyphNode.textContent = normalizedLine;
               textNode.appendChild(glyphNode);
@@ -309,8 +322,16 @@ export function createPlayerScreenMethods45() {
       const currentTime = Number(this.getPlaybackCurrentSeconds() || 0);
       const delaySeconds = Number(this.subtitleDelayMs || 0) / 1000;
       const subtitleTime = currentTime - delaySeconds;
-      const activeCues = this.htmlSubtitleCues.filter((cue) => subtitleTime >= cue.start && subtitleTime < cue.end);
+      // The index is rebuilt whenever a new cue array is assigned; cue arrays
+      // are replaced, never mutated in place, by every subtitle loader.
+      if (!this.htmlSubtitleCueIndex || this.htmlSubtitleCueIndex.cues !== this.htmlSubtitleCues) {
+        this.htmlSubtitleCueIndex = buildHtmlSubtitleCueIndex(this.htmlSubtitleCues);
+      }
+      const { activeCues, nextBoundarySeconds } = findActiveHtmlSubtitleCues(this.htmlSubtitleCueIndex, subtitleTime);
       this.renderHtmlSubtitleOverlayCue(activeCues);
+      // Re-arm the overlay timer from the newest position (timeupdate, seek,
+      // delay change) so it wakes at the next cue boundary, not on a fixed poll.
+      this.planHtmlSubtitleOverlayRender?.(nextBoundarySeconds - subtitleTime);
       return true;
     }
   };

@@ -1,4 +1,6 @@
 import { ScreenUtils } from "../../navigation/screen.js";
+import { focusWithoutScroll } from "../../navigation/focusWithoutScroll.js";
+import { scrollFocusedIntoContainer } from "../../navigation/scrollFocusedIntoContainer.js";
 import { Router } from "../../navigation/routerState.js";
 import { AuthManager } from "../../../core/auth/authManager.js";
 import { LibrarySyncService } from "../../../core/profile/librarySyncService.js";
@@ -144,22 +146,10 @@ export const PluginScreen = {
     }
     const anchor =
       target.closest(".addons-installed-card, .addons-large-row, .addons-install-card") || target;
-    const pad = 56;
-    const containerRect = container.getBoundingClientRect();
-    const anchorRect = anchor.getBoundingClientRect();
-    const anchorTop = anchorRect.top - containerRect.top + container.scrollTop;
-    const anchorBottom = anchorRect.bottom - containerRect.top + container.scrollTop;
-    const viewTop = container.scrollTop;
-    const viewBottom = viewTop + container.clientHeight;
-
-    if (anchorBottom > viewBottom - pad) {
-      container.scrollTop = Math.min(
-        container.scrollHeight - container.clientHeight,
-        Math.max(0, anchorBottom - container.clientHeight + pad)
-      );
-    } else if (anchorTop < viewTop + pad) {
-      container.scrollTop = Math.max(0, anchorTop - pad);
-    }
+    const rows = this.getAvailableRows();
+    const firstRow = rows.length ? rows[0] : 0;
+    const isTopRow = Number(target.dataset?.row ?? -1) === firstRow;
+    scrollFocusedIntoContainer(container, target, { anchor, pad: 56, isTopRow });
   },
 
   renderQrCode() {
@@ -220,8 +210,8 @@ export const PluginScreen = {
     this.actionMap.set("manage_from_phone", async () => {
       await this.openQrOverlay();
     });
-    this.actionMap.set("reorder_home_catalogs", async () => {
-      Router.navigate("catalogOrder");
+    this.actionMap.set("open_addon_order", async () => {
+      Router.navigate("addonOrder");
     });
     this.actionMap.set("refresh_addons", async () => {
       await this.refreshAddons({ refreshCatalogs: true });
@@ -287,12 +277,12 @@ export const PluginScreen = {
                      data-zone="content"
                      data-row="1"
                      data-col="0"
-                     data-action-id="reorder_home_catalogs"
+                     data-action-id="open_addon_order"
                      tabindex="-1">
-                  <span class="addons-large-row-icon material-icons" aria-hidden="true">tune</span>
+                  <span class="addons-large-row-icon material-icons" aria-hidden="true">swap_vert</span>
                   <span class="addons-large-row-copy">
-                    <strong>${escapeHtml(t("addon_reorder_title", "Reorder home catalogs"))}</strong>
-                    <small>${escapeHtml(t("addon_reorder_subtitle", "Controls catalog and collection row order on Home"))}</small>
+                    <strong>${escapeHtml(t("addon_order_title", "Add-on order"))}</strong>
+                    <small>${escapeHtml(t("addon_order_subtitle", "Controls which add-on is asked for sources first."))}</small>
                   </span>
                   <span class="addons-large-row-tail-group">
                     <span class="addons-large-row-tail material-icons" aria-hidden="true">chevron_right</span>
@@ -381,8 +371,8 @@ export const PluginScreen = {
 
     if (target) {
       target.classList.add("focused");
+      focusWithoutScroll(target);
       this.ensureMainVisibility(target);
-      target.focus();
     }
   },
 

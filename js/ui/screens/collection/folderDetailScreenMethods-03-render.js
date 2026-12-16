@@ -1,3 +1,4 @@
+import { posterLabelsEnabledForLayout } from "../../../data/local/layoutPreferences.js";
 import { customPosterForItem, posterFallbackAttributes } from "../../../core/poster/customPoster.js";
 /* eslint-disable no-unused-vars */
 import * as internals from "./folderDetailScreen.js";
@@ -16,6 +17,7 @@ export function createFolderDetailScreenMethods03() {
     renderContinueWatchingSection,
     renderModernHomeLayout,
     isTitleItemWatched,
+    renderTitleStatusBadge,
     renderTitleWatchedBadge,
     renderLoadingIndicator,
     escapeFolderHtml,
@@ -23,7 +25,8 @@ export function createFolderDetailScreenMethods03() {
     buildHeroDisplay,
     buildFolderHeroSeed,
     sourceType,
-    buildFolderSourceRows
+    buildFolderSourceRows,
+    I18n
   } = internals;
 
   return {
@@ -62,10 +65,16 @@ export function createFolderDetailScreenMethods03() {
                       ? `<img class="seeall-card-poster-image" ${posterFallbackAttributes(item)} src="${escapeHtml(item.poster)}" alt="" loading="${folderPosterLoadingMode()}" decoding="async" />`
                       : `<div class="seeall-card-poster placeholder"></div>`
                   }
-                  ${isTitleItemWatched(item, this.watchedTitleIds) ? renderTitleWatchedBadge() : ""}
+                  ${
+                    typeof renderTitleStatusBadge === "function"
+                      ? renderTitleStatusBadge(item, this.watchedTitleIds)
+                      : isTitleItemWatched(item, this.watchedTitleIds)
+                        ? renderTitleWatchedBadge()
+                        : ""
+                  }
                 </div>
                 ${
-                  this.layoutPrefs?.posterLabelsEnabled !== false
+                  posterLabelsEnabledForLayout(this.layoutPrefs, this.layoutPrefs?.homeLayout)
                     ? `
                   <div class="seeall-card-title">${escapeHtml(item.name || "Untitled")}</div>
                   <div class="seeall-card-year">${escapeHtml(item.releaseInfo || "")}</div>
@@ -80,7 +89,8 @@ export function createFolderDetailScreenMethods03() {
 
       const rowsMarkup = sourceRows
         .map((tab, index) => {
-          const mediaTypeLabel = sourceType(tab.source || {}) === "series" ? "Series" : "Movie";
+          const resolvedSourceType = sourceType(tab.source || {});
+          const mediaTypeLabel = resolvedSourceType === "series" ? "Series" : resolvedSourceType === "tv" ? "TV" : "Movie";
           const rowTitle = tab.label !== mediaTypeLabel ? `${tab.label} - ${mediaTypeLabel}` : tab.label;
           const rowCards = (tab.items || [])
             .map((item) => customPosterForItem(item, "collections"))
@@ -108,10 +118,16 @@ export function createFolderDetailScreenMethods03() {
                     ? `<img class="seeall-card-poster-image" ${posterFallbackAttributes(item)} src="${escapeHtml(item.poster)}" alt="" loading="${folderPosterLoadingMode()}" decoding="async" />`
                     : `<div class="seeall-card-poster placeholder"></div>`
                 }
-                ${isTitleItemWatched(item, this.watchedTitleIds) ? renderTitleWatchedBadge() : ""}
+                ${
+                  typeof renderTitleStatusBadge === "function"
+                    ? renderTitleStatusBadge(item, this.watchedTitleIds)
+                    : isTitleItemWatched(item, this.watchedTitleIds)
+                      ? renderTitleWatchedBadge()
+                      : ""
+                }
               </div>
               ${
-                this.layoutPrefs?.posterLabelsEnabled !== false
+                posterLabelsEnabledForLayout(this.layoutPrefs, this.layoutPrefs?.homeLayout)
                   ? `
                 <div class="seeall-card-title">${escapeHtml(item.name || "Untitled")}</div>
                 <div class="seeall-card-year">${escapeHtml(item.releaseInfo || "")}</div>
@@ -126,7 +142,7 @@ export function createFolderDetailScreenMethods03() {
             ? `
               <div class="seeall-loading folder-row-loading">
                 ${renderLoadingIndicator()}
-                <span>Loading...</span>
+                <span>${escapeHtml(I18n.t("common.loading", {}, { fallback: "Loading..." }))}</span>
               </div>
             `
             : "";
@@ -179,7 +195,7 @@ export function createFolderDetailScreenMethods03() {
                   ? `
                 <div class="seeall-loading">
                   ${renderLoadingIndicator()}
-                  <span>Loading...</span>
+                  <span>${escapeHtml(I18n.t("common.loading", {}, { fallback: "Loading..." }))}</span>
                 </div>
               `
                   : ""

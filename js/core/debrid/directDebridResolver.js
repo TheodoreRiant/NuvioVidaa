@@ -6,6 +6,7 @@ import {
   getDebridFileSize,
   selectDebridFile
 } from "./debridFileSelection.js";
+import { resolveAlternativeHashMatches, torboxCachedEntries } from "./torboxCacheAliases.js";
 
 const RESOLVE_CACHE_TTL_MS = 15 * 60 * 1000;
 const RESOLVE_CACHE_MAX_ENTRIES = 100;
@@ -19,12 +20,42 @@ function isMagnetLink(value) {
     .startsWith("magnet:");
 }
 
+function isTorrentUrl(value) {
+  return String(value || "")
+    .trim()
+    .toLowerCase()
+    .startsWith("torrent:");
+}
+
 function getStreamUrl(stream = {}) {
-  return [stream.url, stream.externalUrl].find((value) => value && !isMagnetLink(value)) || null;
+  return (
+    [stream.url, stream.externalUrl].find(
+      (value) => value && !isMagnetLink(value) && !isTorrentUrl(value)
+    ) || null
+  );
 }
 
 function torrentMagnetUri(stream = {}) {
   return [stream.url, stream.externalUrl].find((value) => isMagnetLink(value)) || null;
+}
+
+function hasTorrentLocator(stream = {}) {
+  const resolve = stream.clientResolve || stream.raw?.clientResolve || null;
+  return Boolean(
+    stream.infoHash ||
+    stream.raw?.infoHash ||
+    resolve?.infoHash ||
+    torrentMagnetUri(stream) ||
+    resolve?.magnetUri ||
+    isTorrentUrl(stream.url) ||
+    isTorrentUrl(stream.externalUrl) ||
+    isTorrentUrl(stream.raw?.url) ||
+    isTorrentUrl(stream.raw?.externalUrl)
+  );
+}
+
+function isTorrentPlaybackStream(stream = {}) {
+  return !isDirectDebrid(stream) && !getStreamUrl(stream) && hasTorrentLocator(stream);
 }
 
 function isDirectDebrid(stream = {}) {
@@ -346,7 +377,8 @@ async function getLocalTorrentCacheStatus(provider, apiKey, hash) {
     if (!response.ok || response.data?.success === false) {
       return { status: "unknown" };
     }
-    return { status: "success", cached: Boolean(response.data?.data?.[normalized]) };
+    const cached = await resolveAlternativeHashMatches(torboxCachedEntries(response), [normalized]);
+    return { status: "success", cached: Boolean(cached[normalized]) };
   }
   if (provider.id === DEBRID_PROVIDER_IDS.PREMIUMIZE) {
     const response = await DebridApi.premiumizeCheckCache(apiKey, [normalized]);
@@ -415,8 +447,19 @@ export const DirectDebridResolver = {
     return Boolean(DebridProviders.apiKeyFor(settings, provider.id));
   },
 
+  isTorrentStream(stream = {}) {
+    return isTorrentPlaybackStream(stream);
+  },
+
   shouldListStream(stream = {}) {
-    return Boolean(getStreamUrl(stream) || stream.ytId || this.canResolveStream(stream));
+    // Android lists torrent streams even while P2P is disabled and asks for
+    // consent when one is played, instead of dropping the add-on's results.
+    return Boolean(
+      getStreamUrl(stream) ||
+      stream.ytId ||
+      this.isTorrentStream(stream) ||
+      this.canResolveStream(stream)
+    );
   },
 
   cachedPlayableStream(stream = {}, { season = null, episode = null } = {}) {
@@ -425,7 +468,8 @@ export const DirectDebridResolver = {
     return cached ? withResolvedUrl(stream, cached) : null;
   },
 
-  async resolve(stream = {}, { season = null, episode = null } = {}) {
+  // forceRefresh drops the remembered link first, so the provider is asked for a new one.
+  async resolve(stream = {}, { season = null, episode = null, forceRefresh = false } = {}) {
     if (getStreamUrl(stream)) {
       return { status: "success", stream };
     }
@@ -467,6 +511,9 @@ export const DirectDebridResolver = {
     }
 
     const key = cacheKeyFor(stream, season, episode, settings);
+    if (key && forceRefresh) {
+      resolvedCache.delete(key);
+    }
     if (key) {
       const cached = cachedResult(key);
       if (cached) {

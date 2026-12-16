@@ -132,8 +132,14 @@ export function createSettingsScreenMethods01() {
         this.sidebarProfile = this.sidebarProfile || null;
         this.model = this.model || (await this.collectModel({ cacheOnly: true }));
       }
-      await this.render({ refreshModel: false });
+      if (mountToken !== this.settingsMountToken || !this.container || (Router?.getCurrent && Router.getCurrent() !== "settings")) {
+        return;
+      }
       this.isMounted = true;
+      await this.render({ refreshModel: false });
+      if (!this.isMounted || mountToken !== this.settingsMountToken || (Router?.getCurrent && Router.getCurrent() !== "settings")) {
+        return;
+      }
       this.memberAccessUnsubscribe = MemberAccessRepository.subscribe((access) => {
         if (!this.isMounted || !this.model) return;
         const previous = this.model.memberAccess || {};
@@ -219,6 +225,9 @@ export function createSettingsScreenMethods01() {
       this.ensureExpandedState(sectionId);
       this.expandedSections[sectionId][groupId] = !this.expandedSections[sectionId][groupId];
       this.persistUiState();
+      if (sectionId === "playback" && groupId === "p2p" && this.expandedSections[sectionId][groupId]) {
+        void this.refreshP2pCacheState({ render: true });
+      }
     },
     registerAction(focusKey, action) {
       this.actionMap.set(focusKey, action);
@@ -335,7 +344,11 @@ export function createSettingsScreenMethods01() {
         .join("");
     },
     renderSectionHeader(section) {
-      const copy = translateSectionCopy(section);
+      const copy = translateSectionCopy(
+        section.id === "layout" || section.id === "playback"
+          ? { ...section, labelKey: `${section.id}_title`, subtitleKey: `${section.id}_subtitle` }
+          : section
+      );
       return `
           <header class="settings-content-header">
             <h1 class="settings-title">${escapeHtml(copy.label)}</h1>

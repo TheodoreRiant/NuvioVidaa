@@ -58,7 +58,10 @@ export function createPlayerScreenMethods40() {
           Environment.isWebOS() && typeof PlayerController.refreshWebOsDeviceInfo === "function"
             ? PlayerController.refreshWebOsDeviceInfo()
             : Promise.resolve();
-        const [, tracks] = await Promise.all([capabilityPromise, localMediaTracksRepository.getTracks(probeUrl)]);
+        const [, tracks] = await Promise.all([
+          capabilityPromise,
+          localMediaTracksRepository.getTracks(probeUrl, { filename: this.getCurrentStreamFilenameHint() })
+        ]);
         if (requestToken !== this.embeddedSubtitleLoadToken) {
           return;
         }
@@ -67,7 +70,13 @@ export function createPlayerScreenMethods40() {
         this.embeddedSubtitleTracks = canLoadSubtitleTracks ? this.normalizeEmbeddedSubtitleTracks(tracks) : [];
         this.embeddedAudioTracks = canLoadAudioTracks ? this.normalizeEmbeddedAudioTracks(tracks) : [];
         if (canLoadAudioTracks) {
-          this.maybeReapplyTizenStartupAudioPreference();
+          if (this.maybeReapplyTizenStartupAudioPreference({ includeWebOs: true })) {
+            // The reset above must be followed by a real pass: the refresh path
+            // below can skip it when the startup gate already released.
+            try {
+              this.applyStartupAudioPreference();
+            } catch (_) {}
+          }
         }
         this.warmBitmapSubtitleSharedResources();
         const selectedEmbeddedSubtitleTrack =

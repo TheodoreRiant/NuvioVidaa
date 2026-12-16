@@ -2,7 +2,12 @@ import { resolveStreamFilename } from "./streamFilename.js";
 /* eslint-disable no-unused-vars */
 import * as internals from "./playerScreenContext.js";
 import { fetchMatroskaChapters, isMatroskaSource } from "../../../data/repository/matroskaChapters.js";
+import { fetchMp4Chapters, isMp4Source } from "../../../data/repository/mp4Chapters.js";
 import { chapterSkipIntervals, mergeSkipIntervals } from "../../../core/player/chapterSkipIntervals.js";
+
+// Same number of attempts as the Android TV Matroska chapter loader, whose
+// transient (timeout) failures get two retries before it gives up.
+const MAX_CHAPTER_PROBE_ATTEMPTS = 3;
 
 export function createPlayerScreenMethods07() {
   const {
@@ -27,15 +32,19 @@ export function createPlayerScreenMethods07() {
       const type = normalizeItemType(this.params?.itemType || "movie");
       const identity = this.buildPlaybackIdentityContext();
       const rawItemId = String(this.params?.itemId || "").trim();
-      const baseItemId = rawItemId ? String(rawItemId.split(":")[0] || "").trim() : "";
+      // The subtitle add-on contract filters on the real id prefix, so keep the
+      // full id ("kitsu:1234", "tmdb:550") unless an IMDb id is known.
       const imdbItemId = normalizePlayableImdbId(identity.imdbId);
-      const id = imdbItemId || baseItemId || rawItemId || "";
+      const id = imdbItemId || rawItemId || "";
       const currentStream = this.getCurrentStreamCandidate();
       const rawStream = currentStream?.raw || currentStream || {};
       const behaviorHints = {
         ...(rawStream?.behaviorHints || {}),
         ...(currentStream?.behaviorHints || {})
       };
+
+      const activePlaybackUrl = String(this.activePlaybackUrl || "").trim();
+      const computedLookup = this.subtitleLookupHash && this.subtitleLookupHash.url === activePlaybackUrl ? this.subtitleLookupHash : null;
 
       let videoId = null;
       if (type === "series") {
@@ -58,9 +67,21 @@ export function createPlayerScreenMethods07() {
         episode: this.params?.episode ?? null,
         title: this.params?.playerTitle || this.params?.itemTitle || null,
         year: this.params?.playerReleaseYear || this.params?.year || null,
-        videoHash: behaviorHints.videoHash || currentStream?.videoHash || rawStream.videoHash || this.params?.videoHash || null,
-        videoSize: behaviorHints.videoSize || currentStream?.videoSize || rawStream.videoSize || this.params?.videoSize || null,
-        filename: resolveStreamFilename(currentStream, this.initialFilenameStreamCandidate, this.params?.filename)
+        videoHash:
+          behaviorHints.videoHash ||
+          currentStream?.videoHash ||
+          rawStream.videoHash ||
+          computedLookup?.hash ||
+          this.params?.videoHash ||
+          null,
+        videoSize:
+          behaviorHints.videoSize ||
+          currentStream?.videoSize ||
+          rawStream.videoSize ||
+          computedLookup?.fileSize ||
+          this.params?.videoSize ||
+          null,
+        filename: resolveStreamFilename(currentStream, this.initialFilenameStreamCandidate, this.params?.filename, computedLookup?.filename)
       };
     },
     buildPlaybackIdentityContext() {
@@ -327,7 +348,9 @@ export function createPlayerScreenMethods07() {
         return { chapters: [], ready: false };
       }
       const streamCandidate = this.getCurrentStreamCandidate();
-      if (!isMatroskaSource(playbackUrl, streamCandidate)) {
+      const matroska = isMatroskaSource(playbackUrl, streamCandidate);
+      const mp4 = matroska ? false : isMp4Source(playbackUrl, streamCandidate);
+      if (!matroska && !mp4) {
         return { chapters: [], ready: true };
       }
       if (!this.hasPresentedPlaybackFrame || Number(this.getPlaybackDurationSeconds?.() || 0) <= 0) {
@@ -339,15 +362,27 @@ export function createPlayerScreenMethods07() {
       const requestToken = (this.chaptersRequestToken || 0) + 1;
       this.chaptersRequestToken = requestToken;
       this.chaptersFetchInFlight = true;
-      let chapters = [];
+      let chapters = null;
       try {
-        chapters = await fetchMatroskaChapters(playbackUrl, this.getCurrentStreamRequestHeaders(streamCandidate));
+        chapters = matroska
+          ? await fetchMatroskaChapters(playbackUrl, this.getCurrentStreamRequestHeaders(streamCandidate))
+          : await fetchMp4Chapters(playbackUrl, this.getCurrentStreamRequestHeaders(streamCandidate));
       } finally {
         this.chaptersFetchInFlight = false;
       }
       if (this.chaptersRequestToken !== requestToken) {
         return { chapters: [], ready: false };
       }
+      if (!Array.isArray(chapters)) {
+        // A probe that ran out of time says nothing about the file: keep the 5 s
+        // retry alive for the same number of attempts Android TV uses, then stop.
+        this.chapterProbeTimeouts = Number(this.chapterProbeTimeouts || 0) + 1;
+        return {
+          chapters: [],
+          ready: this.chapterProbeTimeouts >= MAX_CHAPTER_PROBE_ATTEMPTS
+        };
+      }
+      this.chapterProbeTimeouts = 0;
       return { chapters, ready: true };
     },
     async fetchSkipIntervals() {
@@ -388,7 +423,10 @@ export function createPlayerScreenMethods07() {
       };
       const apiPromise = hasIdentity
         ? (isSeries
-            ? skipIntroRepository.getSkipIntervals(identity.imdbId, identity.season, identity.episode)
+            ? skipIntroRepository.getSkipIntervals(identity.imdbId, identity.season, identity.episode, {
+                contentId: this.params?.itemId,
+                videoId: this.params?.videoId
+              })
             : skipIntroRepository.getMovieSkipIntervals({
                 imdbId: identity.imdbId,
                 tmdbId: identity.tmdbId,
@@ -410,6 +448,8 @@ export function createPlayerScreenMethods07() {
         if (ready) {
           this.chapterSkipIntervalsLoaded = true;
         }
+        // Keep the raw chapter list for the player's chapters panel.
+        this.applyPlayerChapters?.(chapters);
         if (!chapters.length) {
           return;
         }
@@ -422,7 +462,13 @@ export function createPlayerScreenMethods07() {
       await Promise.all([apiPromise, chaptersPromise]);
     },
     async refreshChapterSkipIntervals() {
-      if (!PlayerSettingsStore.get().skipIntroEnabled || this.chapterSkipIntervalsLoaded || this.chaptersFetchInFlight) {
+      const settings = PlayerSettingsStore.get();
+      // Chapters are read for skip intro, and for the chapter marks and panel when shown.
+      if (
+        (!settings.skipIntroEnabled && settings.chaptersEnabled !== true) ||
+        this.chapterSkipIntervalsLoaded ||
+        this.chaptersFetchInFlight
+      ) {
         return;
       }
       const playbackUrl = String(this.activePlaybackUrl || "").trim();
@@ -434,6 +480,12 @@ export function createPlayerScreenMethods07() {
         this.chapterSkipIntervalsLoaded = true;
       }
       if (!chapters.length) {
+        return;
+      }
+      // The retry path is the normal one: chapters become readable only after the
+      // first frames, so the panel list must be published here too.
+      this.applyPlayerChapters?.(chapters);
+      if (!PlayerSettingsStore.get().skipIntroEnabled) {
         return;
       }
       const durationMs = Math.round(Number(this.getPlaybackDurationSeconds() || 0) * 1000);

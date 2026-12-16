@@ -26,6 +26,7 @@ import { orderSourceNames, orderStreamsByAddonOrder } from "../../../core/stream
 import { buildStreamResumeIdentity } from "../../../core/streams/streamResumeIdentity.js";
 
 import { DirectDebridResolver } from "../../../core/debrid/directDebridResolver.js";
+import { UsenetResolver } from "../../../core/usenet/usenetResolver.js";
 
 import { DirectDebridStreamPreparer, directDebridPreparationKey } from "../../../core/debrid/directDebridStreamPreparer.js";
 
@@ -67,7 +68,7 @@ import { I18n } from "../../../i18n/index.js";
 
 import { localizedGenreText } from "../../../i18n/genreLabels.js";
 
-import { matchStreamBadges, normalizeStreamBadgeChipColor, normalizeStreamBadgeRules } from "../../../core/streams/streamBadgeRules.js";
+import { matchStreamBadges, normalizeStreamBadgeChipColor } from "../../../core/streams/streamBadgeRules.js";
 
 import { normalizeMathematicalAlphanumericSymbols } from "../../../core/streams/streamDisplayText.js";
 
@@ -122,6 +123,13 @@ export function flattenStreams(streamResult) {
         infoHash: stream.infoHash || null,
         fileIdx: stream.fileIdx ?? null,
         engineFs: stream.engineFs || stream.raw?.engineFs || null,
+        nzbUrl: stream.nzbUrl || stream.raw?.nzbUrl || null,
+        servers: Array.isArray(stream.servers) ? stream.servers : (Array.isArray(stream.raw?.servers) ? stream.raw.servers : []),
+        builtInUsenet: Boolean(stream.builtInUsenet || stream.raw?.builtInUsenet || stream.nzbUrl || stream.raw?.nzbUrl),
+        usenetSeason: stream.usenetSeason ?? stream.raw?.usenetSeason ?? null,
+        usenetEpisode: stream.usenetEpisode ?? stream.raw?.usenetEpisode ?? null,
+        fileMustInclude: stream.fileMustInclude || stream.raw?.fileMustInclude || null,
+        builtInUsenetRank: stream.builtInUsenetRank ?? stream.raw?.builtInUsenetRank ?? null,
         externalUrl: stream.externalUrl || null,
         behaviorHints: stream.behaviorHints || null,
         sources: Array.isArray(stream.sources) ? stream.sources : [],
@@ -135,6 +143,7 @@ export function flattenStreams(streamResult) {
         addonBaseUrl: stream.addonBaseUrl || group.addonBaseUrl || null,
         addonName: stream.addonName || groupName,
         addonLogo: stream.addonLogo || group.addonLogo || null,
+        pluginSourceName: stream.pluginSourceName || stream.raw?.pluginSourceName || group.pluginSourceName || null,
         sourceProviderId:
           stream.sourceProviderId ||
           group.sourceProviderId ||
@@ -152,6 +161,7 @@ export function flattenStreams(streamResult) {
       if (
         canResolveMediaServerStream(entry) ||
         DirectDebridResolver.shouldListStream(entry) ||
+        UsenetResolver.canResolveStream(entry) ||
         WebOsEngineFsResolver.canResolveStream(entry) ||
         TizenStreamingServerResolver.canResolveStream(entry)
       ) {
@@ -185,22 +195,6 @@ export function mergeStreamItems(existing = [], incoming = []) {
   return order.map((key) => byKey.get(key));
 }
 
-export function getAddonBadgeLabel(name = "") {
-  const cleaned = String(name || "").trim();
-  if (!cleaned) {
-    return "A";
-  }
-  if (/torrentio|torbox|torrent/i.test(cleaned)) {
-    return "µ";
-  }
-  const letters = cleaned
-    .split(/\s+/)
-    .map((part) => part.charAt(0).toUpperCase())
-    .join("")
-    .slice(0, 2);
-  return letters || cleaned.charAt(0).toUpperCase();
-}
-
 export async function ensureAddonLogoImageProxyReady() {
   if (!Environment.isWebOS()) {
     return false;
@@ -210,21 +204,6 @@ export async function ensureAddonLogoImageProxyReady() {
   } catch (_) {
     return false;
   }
-}
-
-export async function preloadStreamBadgeImages(settings = StreamBadgeSettingsStore.snapshot()) {
-  await ensureAddonLogoImageProxyReady();
-  const rules = normalizeStreamBadgeRules(settings?.rules);
-  const urls = new Set();
-  rules.imports.forEach((importItem) => {
-    (importItem.filters || []).forEach((filter) => {
-      const url = normalizeAddonLogoUrl(filter.imageURL);
-      if (url) {
-        urls.add(url);
-      }
-    });
-  });
-  await preloadAddonLogoUrls(urls);
 }
 
 export async function preloadMatchedStreamBadgeImages(streams = [], settings = StreamBadgeSettingsStore.snapshot()) {

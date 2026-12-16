@@ -1,6 +1,7 @@
 import { LocalStore } from "../../core/storage/localStore.js";
 import { ProfileManager } from "../../core/profile/profileManager.js";
 import { isExpiredStreamUrl } from "../../core/player/hlsNetworkErrorPolicy.js";
+import { normalizeHttpHeaderEntries } from "../../core/player/httpHeaderValidation.js";
 
 const KEY = "streamLinkCache";
 const MAX_ENTRIES = 500;
@@ -22,16 +23,12 @@ function contentKey(params) {
 }
 export function sanitizeCachedStreamHeaders(headers) {
   return Object.fromEntries(
-    Object.entries(headers && typeof headers === "object" ? headers : {})
-      .filter(
-        ([key, value]) =>
-          typeof value === "string" &&
-          /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(key.trim()) &&
-          key.trim().toLowerCase() !== "range" &&
-          value.trim() &&
-          !/[\r\n]/.test(value)
-      )
-      .map(([key, value]) => [key.trim(), value.trim()])
+    normalizeHttpHeaderEntries(headers).filter(
+      ([key, value]) =>
+        /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(key) &&
+        key.toLowerCase() !== "range" &&
+        typeof value === "string"
+    )
   );
 }
 export function isReusableHttpUrl(value) {
@@ -77,6 +74,17 @@ export const StreamLinkCacheStore = {
     const all = readAll();
     const entries = Array.isArray(all[profileId]) ? all[profileId] : [];
     all[profileId] = [entry, ...entries.filter((item) => item?.key !== key)].slice(0, MAX_ENTRIES);
+    LocalStore.set(KEY, all);
+    return true;
+  },
+  remove(params, profileId = activeStreamLinkProfile()) {
+    const key = contentKey(params || {});
+    if (!key || !profileId) return false;
+    const all = readAll();
+    const entries = Array.isArray(all[profileId]) ? all[profileId] : [];
+    const next = entries.filter((item) => item?.key !== key);
+    if (next.length === entries.length) return false;
+    all[profileId] = next;
     LocalStore.set(KEY, all);
     return true;
   },

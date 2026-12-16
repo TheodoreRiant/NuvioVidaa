@@ -187,37 +187,42 @@ import {
   uniqueNonEmptyValues
 } from "./homeUtils.js";
 
-import { resolveYoutubeId, buildYoutubeEmbedUrl } from "./homeScreenHelpers-05-normalize-collection-folder-item.js";
+import { buildYoutubeEmbedUrl, homeTrailerCaptionOptions } from "./homeScreenHelpers-05-normalize-collection-folder-item.js";
 import { parseRuntimeMinutes } from "./homeScreenHelpers-04-animate-hero-logo-swap.js";
+import { collectTrailerEntries } from "../../../core/media/trailerMetadata.js";
 
 export function resolveTrailerSource(meta = {}) {
-  const trailerCandidates = [...(Array.isArray(meta?.trailers) ? meta.trailers : []), ...(Array.isArray(meta?.videos) ? meta.videos : [])];
-  for (const entry of trailerCandidates) {
-    const ytId = resolveYoutubeId(entry?.ytId || entry?.youtubeId || entry?.source || entry?.url || entry?.link || "");
-    if (ytId) {
-      const embedUrl = buildYoutubeEmbedUrl(ytId);
-      if (!embedUrl) {
-        continue;
-      }
-      return {
-        kind: "youtube",
-        ytId,
-        embedUrl
-      };
-    }
-  }
-  const fallbackId = resolveYoutubeId(Array.isArray(meta?.trailerYtIds) ? meta.trailerYtIds[0] : "");
-  if (!fallbackId) {
+  const entries = collectTrailerEntries(meta);
+  const first = entries[0];
+  if (!first) {
     return null;
   }
-  const fallbackEmbedUrl = buildYoutubeEmbedUrl(fallbackId);
-  if (!fallbackEmbedUrl) {
+  if (!first.ytId) {
+    return {
+      kind: "video",
+      url: first.url,
+      ytId: "",
+      name: first.name || "",
+      thumbnail: first.thumbnail || null,
+      candidates: []
+    };
+  }
+  const embedUrl = buildYoutubeEmbedUrl(first.ytId, homeTrailerCaptionOptions());
+  if (!embedUrl) {
     return null;
   }
+  // Keep the ranked rest so a video that refuses embedding can fall through
+  // to the next candidate instead of leaving the preview empty (Android tries 3).
   return {
     kind: "youtube",
-    ytId: fallbackId,
-    embedUrl: fallbackEmbedUrl
+    ytId: first.ytId,
+    embedUrl,
+    name: first.name || "",
+    thumbnail: first.thumbnail || null,
+    candidates: entries
+      .slice(1)
+      .map((entry) => entry.ytId)
+      .filter(Boolean)
   };
 }
 
@@ -227,7 +232,7 @@ export function applyTrailerAudioPreferences(source, prefs = {}) {
   }
   const muted = Boolean(prefs.focusedPosterBackdropTrailerMuted);
   if (source.kind === "youtube") {
-    const embedUrl = buildYoutubeEmbedUrl(source.ytId, { muted });
+    const embedUrl = buildYoutubeEmbedUrl(source.ytId, { muted, ...homeTrailerCaptionOptions() });
     if (!embedUrl) {
       return null;
     }
@@ -274,7 +279,8 @@ export async function fetchModernHeroTmdbEnrichment(hero = {}, itemType = "movie
       TmdbMetadataService.fetchEnrichment({
         tmdbId,
         contentType: itemType,
-        language: settings.language
+        language: settings.language,
+        includeCredits: false
       }),
       2200,
       null
@@ -347,20 +353,15 @@ export function isCompletedForContinueWatching(item = {}) {
 }
 
 export function isInProgressForContinueWatching(item = {}) {
-  const fraction = progressFractionForContinueWatching(item);
-  return fraction >= CW_PROGRESS_START_THRESHOLD && fraction < watchProgressCompletedThreshold(item);
-}
-
-export function shouldTreatAsInProgressForContinueWatching(item = {}) {
-  if (isInProgressForContinueWatching(item)) {
-    return true;
-  }
   if (isCompletedForContinueWatching(item)) {
     return false;
   }
-  const hasStartedPlayback = Number(item.positionMs || 0) > 0 || Number(item.progressPercent || 0) > 0;
-  const source = String(item.source || "").toLowerCase();
-  return hasStartedPlayback && source !== "trakt_history" && source !== "trakt_show_progress";
+  // Android/mobile rule: any saved progress counts, with no 2% start threshold.
+  return Number(item.positionMs || 0) > 0 || Number(item.progressPercent || 0) > 0;
+}
+
+export function shouldTreatAsInProgressForContinueWatching(item = {}) {
+  return isInProgressForContinueWatching(item);
 }
 
 export function episodeKey(season, episode) {

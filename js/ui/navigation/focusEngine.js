@@ -1,4 +1,5 @@
 import { Router } from "./routerState.js";
+import { focusWithoutScroll } from "./focusWithoutScroll.js";
 import { Platform } from "../../platform/index.js";
 
 // Hold detection must use when the key was pressed/released, not when a busy main thread got to the
@@ -58,14 +59,31 @@ export const FocusEngine = {
   pendingPointerMoveEvent: null,
   activeKeyDownStartedAt: new Map(),
   activeBackKeyIdentities: new Set(),
+  overlayHandler: null,
+
+  setOverlayHandler(handler) {
+    this.overlayHandler = handler || null;
+  },
 
   init() {
     this.boundHandleKey = this.handleKey.bind(this);
     this.boundHandleKeyUp = this.handleKeyUp.bind(this);
+    // Android drops the keys of a window that lost focus. A TV can background
+    // the app with a key still held, so its keyup never arrives; drop the
+    // tracking here too or the Back latch swallows the next Back press.
+    this.boundResetActiveKeys = this.resetActiveKeys.bind(this);
+    this.boundResetActiveKeysWhenHidden = () => {
+      if (document.hidden || document.webkitHidden) {
+        this.boundResetActiveKeys();
+      }
+    };
     this.boundHandlePointerMove = this.handlePointerMove.bind(this);
     this.boundHandlePointerClick = this.handlePointerClick.bind(this);
     document.addEventListener("keydown", this.boundHandleKey, true);
     document.addEventListener("keyup", this.boundHandleKeyUp, true);
+    window.addEventListener("blur", this.boundResetActiveKeys);
+    document.addEventListener("visibilitychange", this.boundResetActiveKeysWhenHidden);
+    document.addEventListener("webkitvisibilitychange", this.boundResetActiveKeysWhenHidden);
     if (Platform.isWebOS()) {
       document.addEventListener("mousemove", this.boundHandlePointerMove, true);
       document.addEventListener("pointermove", this.boundHandlePointerMove, true);
@@ -131,6 +149,14 @@ export const FocusEngine = {
       });
     }
 
+    const overlay = this.overlayHandler;
+    if (overlay?.isFocused?.() && overlay.handleKeyDown?.(normalizedEvent)) {
+      normalizedEvent.preventDefault();
+      normalizedEvent.stopPropagation();
+      normalizedEvent.stopImmediatePropagation();
+      return;
+    }
+
     if (
       Platform.isBackEvent({
         target: normalizedEvent.target,
@@ -164,11 +190,38 @@ export const FocusEngine = {
     }
 
     const currentScreen = Router.getCurrentScreen();
+    const isUp =
+      normalizedEvent.keyCode === 38 ||
+      String(normalizedEvent.key || "").toLowerCase() === "arrowup" ||
+      String(normalizedEvent.keyName || "").toLowerCase() === "up";
 
     if (currentScreen?.onKeyDown) {
-      Promise.resolve(currentScreen.onKeyDown(normalizedEvent)).catch((error) => {
+      let beforeFocused = null;
+      if (isUp && this.overlayHandler?.isAvailable?.()) {
+        beforeFocused =
+          currentScreen.container?.querySelector?.(".focused") || document.activeElement || null;
+      }
+      let result;
+      try {
+        result = currentScreen.onKeyDown(normalizedEvent);
+      } catch (error) {
         console.warn("Screen keydown handler failed", error);
-      });
+      }
+      if (result && typeof result.then === "function") {
+        result.catch((error) => {
+          console.warn("Screen keydown handler failed", error);
+        });
+      }
+      if (isUp && beforeFocused && this.overlayHandler?.isAvailable?.() && !hasActiveModal()) {
+        const afterFocused =
+          currentScreen.container?.querySelector?.(".focused") || document.activeElement || null;
+        if (afterFocused === beforeFocused && beforeFocused.isConnected !== false) {
+          if (this.overlayHandler.focusFromContent?.(beforeFocused)) {
+            normalizedEvent.preventDefault();
+            normalizedEvent.stopPropagation();
+          }
+        }
+      }
     }
   },
 
@@ -209,6 +262,10 @@ export const FocusEngine = {
       this.activeKeyDownStartedAt.delete(keyIdentity);
     }
 
+    if (this.overlayHandler?.isFocused?.()) {
+      return;
+    }
+
     const currentScreen = Router.getCurrentScreen();
     if (!currentScreen?.onKeyUp) {
       return;
@@ -216,6 +273,11 @@ export const FocusEngine = {
     Promise.resolve(currentScreen.onKeyUp(normalizedEvent)).catch((error) => {
       console.warn("Screen keyup handler failed", error);
     });
+  },
+
+  resetActiveKeys() {
+    this.activeBackKeyIdentities.clear();
+    this.activeKeyDownStartedAt.clear();
   },
 
   getKeyIdentity(event) {
@@ -277,13 +339,7 @@ export const FocusEngine = {
       }
     });
     target.classList.add("focused");
-    try {
-      target.focus({ preventScroll: true });
-    } catch (_) {
-      try {
-        target.focus();
-      } catch (_) {}
-    }
+    focusWithoutScroll(target);
     currentScreen?.onPointerFocus?.(target, event);
     this.lastPointerFocusTarget = target;
     return true;

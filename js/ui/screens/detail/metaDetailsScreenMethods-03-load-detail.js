@@ -28,7 +28,8 @@ export function createMetaDetailsScreenMethods03() {
     withTimeout,
     addonRatingsBySeason,
     mergeSeasonRatings,
-    resolveTrailerSource
+    resolveTrailerSource,
+    buildYoutubeEmbedUrl
   } = internals;
 
   return {
@@ -70,7 +71,11 @@ export function createMetaDetailsScreenMethods03() {
           });
           if (sourceResult.status === "success") {
             const sourceMeta = sourceResult.data || {};
-            if (!sourceMeta.background) {
+            // Android: a series without numbered episodes takes them from the next addon that has them.
+            const sourceLacksEpisodes =
+              String(sourceMeta.type || sourceItemType || "").toLowerCase() === "series" &&
+              !(Array.isArray(sourceMeta.videos) ? sourceMeta.videos : []).some((video) => video?.season != null || video?.episode != null);
+            if (!sourceMeta.background || sourceLacksEpisodes) {
               const ownerResult = await withTimeout(globalResultPromise, 2200, {
                 status: "error",
                 message: "timeout"
@@ -89,7 +94,10 @@ export function createMetaDetailsScreenMethods03() {
                     logo: sourceMeta.logo || ownerMeta.logo || null,
                     description: sourceMeta.description || ownerMeta.description || "",
                     genres: Array.isArray(sourceMeta.genres) && sourceMeta.genres.length ? sourceMeta.genres : ownerMeta.genres || [],
-                    videos: Array.isArray(sourceMeta.videos) && sourceMeta.videos.length ? sourceMeta.videos : ownerMeta.videos || []
+                    videos:
+                      Array.isArray(sourceMeta.videos) && sourceMeta.videos.length && !sourceLacksEpisodes
+                        ? sourceMeta.videos
+                        : ownerMeta.videos || sourceMeta.videos || []
                   }
                 };
               }
@@ -119,7 +127,9 @@ export function createMetaDetailsScreenMethods03() {
         .catch(() => null);
       const isSavedPromise = savedLibraryRepository.isSaved(itemId);
       const progressPromise = watchProgressRepository.getResumeByContentId(itemId);
-      const watchedItemPromise = watchedItemsRepository.isWatched(itemId);
+      const watchedItemPromise = watchedItemsRepository.isWatched(itemId, {
+        contentType: itemType
+      });
       const allProgressPromise = getDetailAllProgressPromise();
       const allWatchedPromise = watchedItemsRepository.getAll();
 
@@ -160,7 +170,6 @@ export function createMetaDetailsScreenMethods03() {
           return;
         }
       }
-      this.resumeProgress = progress && isWatchProgressInProgress(progress) ? progress : null;
       this.isSavedInLibrary = isSaved;
       const detailContentReference = buildDetailContentReference(itemId, meta, this.params);
       this.isMarkedWatched = Boolean(
@@ -174,25 +183,45 @@ export function createMetaDetailsScreenMethods03() {
       this.meta = meta;
       this.episodes = normalizeEpisodes(meta?.videos || [], meta?.type || itemType);
       this.castItems = extractCast(meta);
+      const latestProgress = isSeriesDetailMeta(meta, this.episodes) ? this.getLatestSeriesProgress(progress, allProgressItems) : progress;
+      this.resumeProgress = latestProgress && isWatchProgressInProgress(latestProgress) ? latestProgress : null;
       const progressItemsForDetail = this.resumeProgress ? [this.resumeProgress, ...allProgressItems] : allProgressItems;
       this.buildEpisodeState(progressItemsForDetail, allWatchedItems);
-      this.nextEpisodeToWatch = this.computeNextEpisodeToWatch(this.resumeProgress || progress);
-      this.selectedSeason = this.resolveInitialSelectedSeason(this.resumeProgress || progress, progressItemsForDetail);
+      this.nextEpisodeToWatch = this.computeNextEpisodeToWatch(latestProgress);
+      this.selectedSeason = this.resolveInitialSelectedSeason(latestProgress, progressItemsForDetail);
       this.selectedRatingSeason = this.selectedRatingSeason || this.selectedSeason || 1;
       this.moreLikeThisItems = [];
       this.moreLikeThisSource = null;
       this.collectionItems = [];
       this.collectionName = "";
       this.streamItems = [];
-      this.trailerSource = resolveTrailerSource(meta);
+      const baseTrailerSource = resolveTrailerSource(meta);
+      if (this.trailerHandoff?.url) {
+        this.trailerSource = {
+          kind: "video",
+          url: String(this.trailerHandoff.url),
+          ytId: String(this.trailerHandoff.ytId || baseTrailerSource?.ytId || "")
+        };
+      } else if (this.trailerHandoff?.ytId && String(baseTrailerSource?.ytId || "") !== String(this.trailerHandoff.ytId)) {
+        const embedUrl = typeof buildYoutubeEmbedUrl === "function" ? buildYoutubeEmbedUrl(this.trailerHandoff.ytId) : "";
+        this.trailerSource = {
+          kind: "youtube",
+          ytId: String(this.trailerHandoff.ytId),
+          embedUrl
+        };
+      } else {
+        this.trailerSource = baseTrailerSource;
+      }
       if (isSeriesDetailMeta(meta, this.episodes)) {
         this.seriesRatingsBySeason = {};
       } else {
         this.seriesRatingsBySeason = {};
       }
       this.render(meta);
+      this.applyPreferredEpisodeFocus?.();
       this.isLoadingDetail = false;
       void this.refreshLibraryMembership(token);
+      this.refreshRatingSource();
       this.maybeAutoOpenContinueWatchingStream();
       this.maybePlayOnLoad(token);
       void this.refreshTrailerSource(meta, token);
@@ -233,12 +262,18 @@ export function createMetaDetailsScreenMethods03() {
         if (token !== this.detailLoadToken) {
           return;
         }
-        const currentProgressItemsForDetail = this.resumeProgress ? [this.resumeProgress, ...currentProgressItems] : currentProgressItems;
         this.meta = enrichedMeta || meta;
         this.episodes = normalizeEpisodes(this.meta?.videos || [], this.meta?.type || this.params?.itemType);
         this.castItems = extractCast(this.meta);
+        const latestProgress = isSeriesDetailMeta(this.meta, this.episodes)
+          ? this.getLatestSeriesProgress(this.resumeProgress, currentProgressItems)
+          : this.resumeProgress;
+        this.resumeProgress = latestProgress && isWatchProgressInProgress(latestProgress) ? latestProgress : null;
+        const currentProgressItemsForDetail = this.resumeProgress ? [this.resumeProgress, ...currentProgressItems] : currentProgressItems;
         this.buildEpisodeState(currentProgressItemsForDetail, currentWatchedItems, this.enrichedWatchedState);
-        this.trailerSource = resolveTrailerSource(this.meta);
+        if (!this.isTrailerPlaying && !this.trailerHandoff && this.trailerSource?.kind !== "video") {
+          this.trailerSource = resolveTrailerSource(this.meta);
+        }
         if (!this.castItems.length) {
           const fallbackCast = await withTimeout(this.fetchTmdbCastFallback(this.meta), 3200, []);
           if (token !== this.detailLoadToken) {
@@ -248,11 +283,11 @@ export function createMetaDetailsScreenMethods03() {
             this.castItems = fallbackCast;
           }
         }
-        if (!this.isBackNavigation)
-          this.selectedSeason = this.resolveInitialSelectedSeason(this.resumeProgress, currentProgressItemsForDetail);
+        if (!this.isBackNavigation) this.selectedSeason = this.resolveInitialSelectedSeason(latestProgress, currentProgressItemsForDetail);
         this.selectedRatingSeason = this.selectedRatingSeason || this.selectedSeason || 1;
-        this.nextEpisodeToWatch = this.computeNextEpisodeToWatch(this.resumeProgress);
+        this.nextEpisodeToWatch = this.computeNextEpisodeToWatch(latestProgress);
         this.updateRenderedDetailSections(this.meta);
+        this.applyPreferredEpisodeFocus?.();
         void this.loadMdbListRatings(this.meta, token, ratingsPromise);
         void this.refreshTrailerSource(this.meta, token);
         void this.loadTraktComments({ force: true });

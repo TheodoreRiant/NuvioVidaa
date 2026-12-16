@@ -7,6 +7,7 @@ export function createPlayerScreenMethods09() {
   const {
     PlayerSettingsStore,
     DirectDebridResolver,
+    UsenetResolver,
     WebOsEngineFsResolver,
     TizenStreamingServerResolver,
     findFollowingPostCreditsScene,
@@ -29,7 +30,9 @@ export function createPlayerScreenMethods09() {
       }
       const activeInterval = this.activeSkipInterval;
       const playbackReady = this.isSkipIntroPlaybackReady();
-      const shouldShow = Boolean(activeInterval) && playbackReady && !this.skipIntervalDismissed;
+      // Android clears the interval while the post-play window owns the
+      // player, so the skip button never competes with the recommendation UI.
+      const shouldShow = Boolean(activeInterval) && playbackReady && !this.skipIntervalDismissed && !this.isPostPlayVisible?.();
       const isVisible = shouldShow && (!this.skipIntroAutoHidden || this.controlsVisible);
       const activeKey = activeInterval ? `${activeInterval.type}:${activeInterval.startTime}:${activeInterval.endTime}` : "none";
       const renderKey = `${activeKey}|ready:${playbackReady ? 1 : 0}|controls:${this.controlsVisible ? 1 : 0}|hidden:${this.skipIntroAutoHidden ? 1 : 0}|dismissed:${this.skipIntervalDismissed ? 1 : 0}`;
@@ -129,10 +132,13 @@ export function createPlayerScreenMethods09() {
         if (this.isExternalFrameMode()) {
           return;
         }
-        if (!PlayerSettingsStore.get().skipIntroEnabled) {
+        // Most titles have no intervals; check that before the settings read so
+        // this 250 ms timer does not parse storage four times a second for nothing.
+        if (!Array.isArray(this.skipIntervals) || !this.skipIntervals.length) {
           return;
         }
-        if (!Array.isArray(this.skipIntervals) || !this.skipIntervals.length) {
+        const playerSettings = PlayerSettingsStore.getSnapshot();
+        if (!playerSettings.skipIntroEnabled) {
           return;
         }
         this.updateActiveSkipInterval(this.getPlaybackCurrentSeconds());
@@ -240,6 +246,9 @@ export function createPlayerScreenMethods09() {
             infoHash: stream.infoHash || null,
             fileIdx: stream.fileIdx ?? null,
             engineFs: stream.engineFs || stream.raw?.engineFs || null,
+            nzbUrl: stream.nzbUrl || stream.raw?.nzbUrl || null,
+            servers: Array.isArray(stream.servers) ? stream.servers : (Array.isArray(stream.raw?.servers) ? stream.raw.servers : []),
+            builtInUsenet: Boolean(stream.builtInUsenet || stream.raw?.builtInUsenet || stream.nzbUrl || stream.raw?.nzbUrl),
             tizenP2p: stream.tizenP2p || stream.raw?.tizenP2p || null,
             externalUrl: stream.externalUrl || null,
             behaviorHints: stream.behaviorHints || null,
@@ -253,6 +262,7 @@ export function createPlayerScreenMethods09() {
           };
           return canResolveMediaServerStream(entry) ||
             DirectDebridResolver.shouldListStream(entry) ||
+            UsenetResolver?.canResolveStream?.(entry) ||
             WebOsEngineFsResolver.canResolveStream(entry) ||
             TizenStreamingServerResolver.canResolveStream(entry)
             ? entry

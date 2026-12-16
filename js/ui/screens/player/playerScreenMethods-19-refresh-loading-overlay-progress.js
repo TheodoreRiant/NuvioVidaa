@@ -249,6 +249,8 @@ export function createPlayerScreenMethods19() {
         backdropUrl,
         logoUrl,
         cast: extractPauseOverlayCast({
+          directors: (resolvedMeta?.app_extras || resolvedMeta?.appExtras)?.directors,
+          writers: (resolvedMeta?.app_extras || resolvedMeta?.appExtras)?.writers,
           castItems: this.params?.castItems,
           castMembers: this.params?.castMembers || resolvedMeta?.castMembers,
           cast: this.params?.cast || resolvedMeta?.cast,
@@ -321,7 +323,9 @@ export function createPlayerScreenMethods19() {
             contentType: itemType,
             language: settings.language
           }),
-          isSeries && season != null && episode > 0
+          // The overlay never shows season posters, so only pay for the season
+          // request when the episode fields are actually used.
+          settings.useEpisodes && isSeries && season != null && episode > 0
             ? TmdbMetadataService.fetchEpisodeEnrichment({
                 tmdbId,
                 seasonNumbers: [season],
@@ -360,7 +364,7 @@ export function createPlayerScreenMethods19() {
     },
     canShowPauseOverlay() {
       return (
-        PlayerSettingsStore.get().pauseOverlayEnabled !== false &&
+        PlayerSettingsStore.getSnapshot().pauseOverlayEnabled !== false &&
         !this.isExternalFrameMode() &&
         this.paused &&
         !this.isBufferingForPauseOverlay() &&

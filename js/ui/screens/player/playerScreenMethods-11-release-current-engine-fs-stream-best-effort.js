@@ -1,5 +1,6 @@
 /* eslint-disable no-unused-vars */
 import * as internals from "./playerScreenContext.js";
+import { isEmbeddedTrackContainerSupported } from "../../../data/repository/embeddedTrackSupport.js";
 
 export function createPlayerScreenMethods11() {
   const {
@@ -13,6 +14,7 @@ export function createPlayerScreenMethods11() {
     cleanDisplayText,
     getEmbeddedSubtitleSupportState,
     isEmbeddedTextSubtitleSourceTrack,
+    isTizenEmbeddedTextExtractorTrack,
     isUnsupportedEmbeddedSubtitleTrack,
     getEmbeddedBitmapSubtitleFormat,
     canUseEmbeddedBitmapSubtitles,
@@ -80,6 +82,13 @@ export function createPlayerScreenMethods11() {
       const currentCandidate = this.getCurrentStreamCandidate();
       return String(this.activePlaybackUrl || currentCandidate?.url || PlayerController.video?.currentSrc || "").trim();
     },
+    getCurrentStreamFilenameHint() {
+      const candidate = this.getCurrentStreamCandidate();
+      return String(candidate?.behaviorHints?.filename || candidate?.raw?.behaviorHints?.filename || "").trim();
+    },
+    isEmbeddedTrackDiscoverySupported(url = this.getTrackProbeUrl()) {
+      return isEmbeddedTrackContainerSupported(url, this.getCurrentStreamFilenameHint());
+    },
     isCurrentSourceAdaptiveManifest() {
       const probeUrl = this.getTrackProbeUrl();
       const runtimeUrl = String(PlayerController.currentPlaybackUrl || "").trim();
@@ -144,6 +153,9 @@ export function createPlayerScreenMethods11() {
       if (!probeUrl || this.isCurrentSourceAdaptiveManifest()) {
         return false;
       }
+      if (!this.isEmbeddedTrackDiscoverySupported(probeUrl)) {
+        return false;
+      }
 
       if (Environment.isTizen()) {
         // AVPlay is the native engine on Tizen, but its name is "tizen-avplay"
@@ -178,17 +190,29 @@ export function createPlayerScreenMethods11() {
       }
       // Warm the shared cache before AVPlay publishes its track list. The
       // startup audio gate then sees the languages while it is still closed.
-      void localMediaTracksRepository.getTracks(targetUrl).catch(() => []);
+      void localMediaTracksRepository.getTracks(targetUrl, { filename: this.getCurrentStreamFilenameHint() }).catch(() => []);
     },
     shouldUseEmbeddedSubtitleTracks() {
       if (!this.canDiscoverEmbeddedSubtitleTracks() || this.embeddedSubtitleTracks.length <= 0) {
         return false;
       }
 
-      // On Tizen these tracks are metadata for the AVPlay entries above, not a
-      // second selection path. Keep native AVPlay as the only selectable source.
+      // On Tizen these tracks are metadata for the AVPlay entries when AVPlay
+      // exposes its own text list. When it exposes none (ASS/SSA is not a
+      // supported AVPlay codec), the container extractor is the only way to
+      // list and draw them, so keep them selectable.
       if (Environment.isTizen()) {
-        return false;
+        // Wait for the first AVPlay metadata sync: before it, an empty list
+        // only means the tracks are not published yet.
+        if (Number(PlayerController.avplayTrackSyncAt || 0) <= 0) {
+          return false;
+        }
+        const avplaySubtitleTracks =
+          typeof PlayerController.getAvPlaySubtitleTracks === "function" ? PlayerController.getAvPlaySubtitleTracks() : [];
+        if (avplaySubtitleTracks.length > 0) {
+          return false;
+        }
+        return this.embeddedSubtitleTracks.some((track) => !track?.bitmapSubtitle && isTizenEmbeddedTextExtractorTrack(track));
       }
 
       return Environment.isWebOS() || this.getTextTracks().length <= 0;

@@ -1,7 +1,9 @@
+import { AddonEventDispatcher, AddonLibraryAction } from "./addonEventDispatcher.js";
 import { SavedLibraryStore } from "../local/savedLibraryStore.js";
 import { ProfileManager } from "../../core/profile/profileManager.js";
 import { getSyncBackoffRemainingMs } from "../../core/sync/syncBackoffPolicy.js";
 import { registerSessionTeardownHandler } from "../../core/auth/sessionLifecycle.js";
+import { invalidateLibraryBadgeIndex } from "../../core/tracking/libraryBadgeIndex.js";
 
 function activeProfileId() {
   return String(ProfileManager.getActiveProfileId() || "1");
@@ -92,16 +94,30 @@ class SavedLibraryRepository {
     return Boolean(SavedLibraryStore.findByContentId(contentId, profileId));
   }
 
+  getSyncState(profileId = activeProfileId()) {
+    return SavedLibraryStore.getSyncState(profileId);
+  }
+
+  hasPendingChanges(profileId = activeProfileId()) {
+    return SavedLibraryStore.hasPendingChanges(profileId);
+  }
+
+  acknowledgePush(revision, profileId = activeProfileId()) {
+    return SavedLibraryStore.acknowledgePush(profileId, revision);
+  }
+
   async save(item, profileId = activeProfileId()) {
     if (!item?.contentId) {
       return;
     }
     SavedLibraryStore.upsert(item, profileId);
+    invalidateLibraryBadgeIndex(profileId);
     queueSavedLibraryCloudSync(profileId);
   }
 
   async remove(contentId, profileId = activeProfileId()) {
     SavedLibraryStore.remove(contentId, profileId);
+    invalidateLibraryBadgeIndex(profileId);
     queueSavedLibraryCloudSync(profileId);
   }
 
@@ -110,18 +126,25 @@ class SavedLibraryRepository {
       return false;
     }
     const exists = SavedLibraryStore.findByContentId(item.contentId, profileId);
+    const type = String(item.contentType || item.type || "movie");
     if (exists) {
       SavedLibraryStore.remove(item.contentId, profileId);
+      invalidateLibraryBadgeIndex(profileId);
       queueSavedLibraryCloudSync(profileId);
+      // Android: a user toggle tells the Stremio add-ons that declare "library".
+      AddonEventDispatcher.library(type, item.contentId, AddonLibraryAction.LIBRARY_REMOVE);
       return false;
     }
     SavedLibraryStore.upsert(item, profileId);
+    invalidateLibraryBadgeIndex(profileId);
     queueSavedLibraryCloudSync(profileId);
+    AddonEventDispatcher.library(type, item.contentId, AddonLibraryAction.LIBRARY_ADD);
     return true;
   }
 
   async replaceAll(items, profileId = activeProfileId()) {
     SavedLibraryStore.replaceForProfile(profileId, items || []);
+    invalidateLibraryBadgeIndex(profileId);
   }
 }
 

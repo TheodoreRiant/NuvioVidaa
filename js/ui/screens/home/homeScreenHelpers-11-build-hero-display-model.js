@@ -79,7 +79,7 @@ import { localizedGenreLabel } from "../../../i18n/genreLabels.js";
 
 import { buildWatchedTitleIdSet, isTitleItemWatched, renderTitleWatchedBadge } from "../../components/watchedTitleBadge.js";
 
-import { buildModernRowKey, MODERN_HOME_CONSTANTS, renderModernHomeLayout } from "./modernHomeLayout.js";
+import { buildModernRowKey, MODERN_HOME_CONSTANTS, renderModernHeroBadges, renderModernHomeLayout } from "./modernHomeLayout.js";
 
 import { formatHomeRuntimeText, shouldPreserveHomeRuntimeText } from "./homeRuntime.js";
 
@@ -192,12 +192,11 @@ import {
 import { isCollectionFolderItem } from "./homeScreenHelpers-04-animate-hero-logo-swap.js";
 import { normalizeCollectionFolderItem } from "./homeScreenHelpers-05-normalize-collection-folder-item.js";
 import { extractYear, resolveImdbRating } from "./homeScreenHelpers-01-modern-sidebar-pill-auto-collapse-ms.js";
-import { hideHomeHeroRatings } from "./homeScreenHelpers-10-get-cached-continue-watching-enrichment.js";
 import { formatRuntimeText, extractReleaseDateText } from "./homeScreenHelpers-02-extract-release-date-text.js";
 import { normalizeContinueWatchingItem } from "./homeScreenHelpers-09-normalize-continue-watching-item.js";
 import { normalizeCatalogItem } from "./homeScreenHelpers-08-partition-continue-watching-rows.js";
 
-export function buildHeroDisplayModel(hero, layoutMode) {
+export function buildHeroDisplayModel(hero, layoutMode, layoutPrefs = null) {
   if (isCollectionFolderItem(hero)) {
     const normalized = normalizeCollectionFolderItem(hero);
     return {
@@ -211,13 +210,14 @@ export function buildHeroDisplayModel(hero, layoutMode) {
       chips: []
     };
   }
+  const prefs = layoutPrefs || LayoutPreferences.get();
   const year = extractYear(hero);
-  const mdbListMarkup = renderHeroMdbListRatings(hero, layoutMode);
+  const mdbListMarkup = renderHeroMdbListRatings(hero, layoutMode, prefs);
   const imdb =
-    mdbListMarkup || hideHomeHeroRatings()
+    mdbListMarkup || !showHomeRatings(prefs?.homeImdbRatingsVisibility)
       ? null
       : hero?.heroSource === "continueWatching"
-        ? continueWatchingRating(hero, LayoutPreferences.get().detailImdbRatingsVisibility)
+        ? continueWatchingRating(hero, prefs?.detailImdbRatingsVisibility)
         : resolveImdbRating(hero);
   const genres = Array.isArray(hero?.genres) ? hero.genres.filter(Boolean).slice(0, 3).map(localizedGenreLabel) : [];
   const typeLabel = formatContentTypeLabel(hero?.type || hero?.apiType || "movie", "movie");
@@ -242,13 +242,36 @@ export function buildHeroDisplayModel(hero, layoutMode) {
       chips = [];
     }
   } else {
-    if (imdb) {
+    // Android HeroCarousel (Classic and Grid): type and genre, runtime, year in the first row; age
+    // rating and status badges, IMDb and up to three MDBList ratings share the second row. IMDb stays
+    // in the first row only without a badge, and MDBList ratings replace it.
+    const presentation = buildModernHeroPresentation(hero, prefs);
+    const leadingText = (presentation?.leadingMeta || []).filter(Boolean).join(" • ");
+    const badges = isContinueWatchingHero ? [] : presentation?.badges || [];
+    metaPrimary.push(leadingText, ...(presentation?.trailingMeta || []));
+    if (imdb && !badges.length) {
       metaPrimary.push({ imdb });
     }
-    if (year) {
-      metaPrimary.push(year);
+    if (badges.length) {
+      metaSecondary.push({ badges });
+      if (imdb) {
+        metaSecondary.push({ imdb });
+      }
     }
-    chips = genres;
+    if (mdbListMarkup) {
+      metaSecondary.push({ html: mdbListMarkup });
+    }
+    return {
+      mdbListMarkup: "",
+      title: hero?.name || "Untitled",
+      description: firstNonEmpty(hero?.description) || " ",
+      logo: firstNonEmpty(hero?.logo),
+      backdrop: buildHeroBackdropSources(hero)[0] || "",
+      backdropFallbacks: buildHeroBackdropSources(hero).slice(1),
+      metaPrimary: metaPrimary.filter(Boolean),
+      metaSecondary,
+      chips: []
+    };
   }
 
   return {
@@ -264,7 +287,7 @@ export function buildHeroDisplayModel(hero, layoutMode) {
   };
 }
 
-export function buildModernHeroPresentation(hero) {
+export function buildModernHeroPresentation(hero, layoutPrefs = null) {
   if (isCollectionFolderItem(hero)) {
     const normalizedCollection = normalizeCollectionFolderItem(hero);
     if (!normalizedCollection) {
@@ -292,17 +315,18 @@ export function buildModernHeroPresentation(hero) {
     return null;
   }
 
+  const prefs = layoutPrefs || LayoutPreferences.get();
   const isSeries = String(normalized.type || normalized.apiType || "").toLowerCase() === "series";
   const genres = Array.isArray(normalized.genres) ? normalized.genres.filter(Boolean).map(localizedGenreLabel) : [];
   const contentTypeText = formatContentTypeLabel(normalized.type || normalized.apiType || "movie", "movie");
   const runtimeText = formatRuntimeText(normalized);
   const yearText = extractReleaseDateText(normalized);
-  const mdbListMarkup = renderHeroMdbListRatings(normalized, "modern");
+  const mdbListMarkup = renderHeroMdbListRatings(normalized, "modern", prefs);
   const imdbText =
-    mdbListMarkup || hideHomeHeroRatings()
+    mdbListMarkup || !showHomeRatings(prefs?.homeImdbRatingsVisibility)
       ? ""
       : isContinueWatchingHero
-        ? continueWatchingRating(normalized, LayoutPreferences.get().detailImdbRatingsVisibility)
+        ? continueWatchingRating(normalized, prefs?.detailImdbRatingsVisibility)
         : resolveImdbRating(normalized);
   const rawStatus = firstNonEmpty(normalized.status);
   const statusKeys = {
@@ -382,9 +406,9 @@ export function renderModernHeroSecondary(display) {
   if (display.secondaryHighlightText) {
     parts.push(`<span class="home-modern-hero-highlight">${escapeHtml(display.secondaryHighlightText)}</span>`);
   }
-  display.badges.forEach((badge) => {
-    parts.push(`<span class="home-modern-hero-badge">${escapeHtml(badge)}</span>`);
-  });
+  if (display.badges.length) {
+    parts.push(renderModernHeroBadges(display.badges, escapeHtml));
+  }
   if (display.showImdbSecondary) {
     parts.push(`
       <span class="home-hero-imdb">
@@ -403,6 +427,12 @@ export function renderModernHeroSecondary(display) {
 export function renderMetaTokens(tokens = []) {
   return tokens
     .map((token) => {
+      if (token && typeof token === "object" && Array.isArray(token.badges)) {
+        return renderModernHeroBadges(token.badges, escapeHtml);
+      }
+      if (token && typeof token === "object" && typeof token.html === "string") {
+        return token.html;
+      }
       if (token && typeof token === "object" && token.imdb) {
         return `
         <span class="home-hero-imdb">

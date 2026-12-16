@@ -48,7 +48,18 @@ export {
   normalizeSubtitleTextOpacity
 } from "../../../core/player/subtitleTextOpacity.js";
 
-export { TorrentSettingsStore } from "../../../data/local/torrentSettingsStore.js";
+export {
+  TORRENT_CACHE_SIZES,
+  TORRENT_PROFILES,
+  TorrentSettingsStore,
+  getTorrentProfilePeerLimits
+} from "../../../data/local/torrentSettingsStore.js";
+
+export { P2pCacheService, formatByteSize } from "../../../core/p2p/p2pCacheService.js";
+
+export { runNetworkSpeedTest, runStreamSpeedTest } from "../../../core/network/networkSpeedTestService.js";
+
+export { LastPlaybackStore } from "../../../data/local/lastPlaybackStore.js";
 
 export { LayoutPreferences } from "../../../data/local/layoutPreferences.js";
 
@@ -57,6 +68,8 @@ export { ExperienceModeStore } from "../../../data/local/experienceModeStore.js"
 export { MdbListSettingsStore } from "../../../data/local/mdbListSettingsStore.js";
 
 export { AnimeSkipSettingsStore } from "../../../data/local/animeSkipSettingsStore.js";
+
+export { AudioSyncSettingsStore } from "../../../data/local/audioSyncSettingsStore.js";
 
 export {
   DEBRID_SETTINGS_DEFAULTS,
@@ -93,7 +106,7 @@ export { TizenCapabilities } from "../../../platform/tizen/tizenCapabilities.js"
 
 export { isFastHorizontalNavigationEnabled } from "../../../platform/sharedKeys.js";
 
-export { CW_DISPLAY_SNAPSHOT_KEY, CW_ENRICHMENT_CACHE_KEY } from "../home/homeConstants.js";
+export { CW_DISPLAY_SNAPSHOT_KEY, CW_ENRICHMENT_CACHE_KEY, LIBRARY_PREMIERE_CACHE_KEY } from "../home/homeConstants.js";
 
 export { I18n } from "../../../i18n/index.js";
 
@@ -177,6 +190,7 @@ export {
   SUBTITLE_TEXT_COLOR_OPTIONS,
   SUBTITLE_TEXT_OPACITY_OPTIONS,
   SUBTITLE_OUTLINE_COLOR_OPTIONS,
+  SUBTITLE_HDR_BRIGHTNESS_OPTIONS,
   normalizeSubtitleStyleHex,
   clampSubtitleSize
 } from "./settingsScreenHelpers-02-available-languages.js";
@@ -256,7 +270,6 @@ export {
   normalizeTmdbLanguageCode,
   labelForSubtitlePlaybackLanguage,
   subtitleLanguageOptionCode,
-  renderModeLabel,
   escapeSelector,
   plannedSubtitle,
   focusKeySelector,

@@ -1,3 +1,4 @@
+import * as SubtitleAppearance from "../../../core/player/subtitleAppearance.js";
 import { MAX_PAUSE_OVERLAY_CAST } from "./playerScreenHelpers-02-language-code-aliases.js";
 
 import { UNSUPPORTED_EMBEDDED_SUBTITLE_CODECS } from "./playerScreenHelpers-02-language-code-aliases.js";
@@ -85,6 +86,7 @@ import { getSubRipSubtitleCodecValue } from "./playerScreenHelpers-04-format-sub
 import { isSubRipSubtitleTrack } from "./playerScreenHelpers-04-format-subtitle-codec-label.js";
 
 import { getBitmapSubtitleFormatLabel } from "./playerScreenHelpers-04-format-subtitle-codec-label.js";
+import { getSubtitleFormatBadge, getAddonSubtitleFormatBadge } from "./playerScreenHelpers-04-format-subtitle-codec-label.js";
 
 import { getBitmapSubtitleSupportState } from "./playerScreenHelpers-04-format-subtitle-codec-label.js";
 
@@ -104,7 +106,11 @@ import { isTizenTx3gEmbeddedSubtitleTrack } from "./playerScreenHelpers-04-forma
 
 import { isTizenSubRipEmbeddedSubtitleTrack } from "./playerScreenHelpers-04-format-subtitle-codec-label.js";
 
+import { isTizenAssEmbeddedSubtitleTrack } from "./playerScreenHelpers-04-format-subtitle-codec-label.js";
+
 import { isTizenEmbeddedTextSubtitleFallbackTrack } from "./playerScreenHelpers-04-format-subtitle-codec-label.js";
+
+import { isTizenEmbeddedTextExtractorTrack } from "./playerScreenHelpers-04-format-subtitle-codec-label.js";
 
 import { isAssSubtitleCodec } from "./playerScreenHelpers-04-format-subtitle-codec-label.js";
 
@@ -295,6 +301,7 @@ import { resolveUrl } from "./playerScreenHelpers-12-build-skip-interval-label.j
 import { uniqueNonEmptyValues } from "./playerScreenHelpers-12-build-skip-interval-label.js";
 
 export {
+  SubtitleAppearance,
   MAX_PAUSE_OVERLAY_CAST,
   UNSUPPORTED_EMBEDDED_SUBTITLE_CODECS,
   UNSUPPORTED_EMBEDDED_SUBTITLE_CODEC_PATTERNS,
@@ -339,6 +346,8 @@ export {
   getSubRipSubtitleCodecValue,
   isSubRipSubtitleTrack,
   getBitmapSubtitleFormatLabel,
+  getSubtitleFormatBadge,
+  getAddonSubtitleFormatBadge,
   getBitmapSubtitleSupportState,
   getTx3gSubtitleSupportState,
   getEmbeddedSubtitleSupportState,
@@ -348,7 +357,9 @@ export {
   isBitmapSubtitleSupportError,
   isTizenTx3gEmbeddedSubtitleTrack,
   isTizenSubRipEmbeddedSubtitleTrack,
+  isTizenAssEmbeddedSubtitleTrack,
   isTizenEmbeddedTextSubtitleFallbackTrack,
+  isTizenEmbeddedTextExtractorTrack,
   isAssSubtitleCodec,
   isEmbeddedTextSubtitleSourceTrack,
   isUnsupportedEmbeddedSubtitleTrack,

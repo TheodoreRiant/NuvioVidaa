@@ -20,6 +20,11 @@ export function createPlayerControllerMethods20() {
       context = null,
       { allowCloudSync = true, syncRemote = allowCloudSync } = {}
     ) {
+      // The tick latches currentPlaybackIsLive after the first presented frame,
+      // so a flush can beat it. The item type is known from the route already.
+      if (this.currentPlaybackIsLive === true || this.isLivePlaybackItemType?.() === true) {
+        return false;
+      }
       const active = context || this.createProgressContext();
       if (!active?.itemId) {
         return;

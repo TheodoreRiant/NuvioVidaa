@@ -72,7 +72,7 @@
 }
 
 .series-detail-description.focused {
-  background: rgb(var(--focus-color-rgb) / 0.1);
+  background: rgba(var(--focus-color-rgb-legacy), 0.1);
   border-radius: 16px;
   outline: 0;
 }
@@ -134,8 +134,9 @@
 }
 
 .detail-meta-dot {
-  width: 1px;
-  height: 14px;
+  flex: 0 0 8px;
+  height: 8px;
+  border-radius: 50%;
   background: rgba(179, 179, 179, 0.55);
 }
 

@@ -6,6 +6,7 @@ import {
   normalizeAutoSyncCues
 } from "../js/core/player/subtitleAutoSyncEngine.js";
 import { retimeAutoSyncSubtitleText } from "../js/core/player/subtitleAutoSyncRetimer.js";
+import { confirmsAutoSyncNoFit } from "../js/core/player/autosyncOutcome.js";
 
 const require = createRequire(import.meta.url);
 const subtitles = require("../services/webos/src/bitmapSubtitles.js");
@@ -224,27 +225,31 @@ function testReferenceRequestSelection() {
     ),
     [{ trackNumber: 0, trackOrdinal: -1 }]
   );
+  // Same-language text tracks first, then same-language PGS/bitmap references
+  // (Android keeps bitmap references in the AutoSync candidate list).
   assert.deepEqual(
     methods.getSubtitleAutoSyncReferenceRequests.call(
       {
         embeddedSubtitleTracks: [
           { language: "en", forced: true, sourceTrackId: 9, bitmapSubtitle: false },
           { language: "it", forced: false, sourceTrackId: 7, bitmapSubtitle: false },
-          { language: "de", forced: false, sourceTrackId: 8, bitmapSubtitle: true }
+          { language: "it", forced: false, sourceTrackId: 8, bitmapSubtitle: true }
         ]
       },
-      { lang: "it" },
-      false
+      { lang: "it" }
     ),
-    [{ trackNumber: 7, trackOrdinal: -1 }]
+    [
+      { trackNumber: 7, trackOrdinal: -1 },
+      { trackNumber: 8, trackOrdinal: -1 },
+      { trackNumber: 9, trackOrdinal: -1 }
+    ]
   );
   assert.deepEqual(
     methods.getSubtitleAutoSyncReferenceRequests.call(
       { embeddedSubtitleTracks: [{ language: "en", bitmapSubtitle: true }] },
-      { lang: "en" },
-      true
+      { lang: "en" }
     ),
-    []
+    [{ trackNumber: 0, trackOrdinal: -1 }]
   );
 }
 
@@ -328,4 +333,10 @@ testRetimerSrtAndVtt();
 testRetimerAss();
 testWebOsTimelinePayload();
 testTx3gTimelinePayload();
+
+// Issue #1346: a real but weak match just under the 0.02 acceptance gate is not a no-fit.
+assert.equal(confirmsAutoSyncNoFit(null), false);
+assert.equal(confirmsAutoSyncNoFit({ confident: true, activityMargin: 0 }), false);
+assert.equal(confirmsAutoSyncNoFit({ confident: false, activityMargin: 0.015 }), false);
+assert.equal(confirmsAutoSyncNoFit({ confident: false, activityMargin: 0.004 }), true);
 console.log("subtitle AutoSync tests passed");

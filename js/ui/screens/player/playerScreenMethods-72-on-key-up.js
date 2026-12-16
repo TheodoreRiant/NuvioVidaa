@@ -10,6 +10,7 @@ export function createPlayerScreenMethods72() {
     Environment,
     Router,
     DirectDebridResolver,
+    UsenetResolver,
     TrackingScrobbleService,
     WebOsEngineFsResolver,
     TizenStreamingServerResolver,
@@ -22,6 +23,45 @@ export function createPlayerScreenMethods72() {
   return {
     onKeyUp(event) {
       const keyCode = Number(event?.keyCode || 0);
+      if (this.chaptersPanelVisible || this.episodeOptionsDialogVisible) {
+        return;
+      }
+      if (this.subtitleControlHoldPending && isSelectKeyCode(keyCode)) {
+        const pending = this.subtitleControlHoldPending;
+        this.subtitleControlHoldPending = null;
+        if (pending.timer) clearTimeout(pending.timer);
+        if (!pending.longPressed) {
+          this.performFocusedControl();
+        }
+        return;
+      }
+      if (this.subtitleOptionHoldPending && isSelectKeyCode(keyCode)) {
+        const pending = this.subtitleOptionHoldPending;
+        this.subtitleOptionHoldPending = null;
+        if (pending.timer) clearTimeout(pending.timer);
+        if (!pending.longPressed && pending.option) {
+          this.selectSubtitleOption(pending.option);
+        } else if (this.subtitleSyncPanelIgnoreSelect) {
+          this.subtitleSyncPanelIgnoreSelect = false;
+        }
+        return;
+      }
+      if (this.subtitleSyncPanelVisible) {
+        if (isSelectKeyCode(keyCode) && this.subtitleSyncPanelIgnoreSelect) {
+          this.subtitleSyncPanelIgnoreSelect = false;
+        }
+        return;
+      }
+      if (this.episodePanelVisible && this.episodePanelPendingSelect && isSelectKeyCode(keyCode)) {
+        const wasLongPress = this.episodePanelLongPressTriggered === true;
+        this.clearEpisodePanelLongPressTimer();
+        this.episodePanelPendingSelect = false;
+        this.episodePanelLongPressTriggered = false;
+        if (!wasLongPress) {
+          void this.playEpisodeFromPanel();
+        }
+        return;
+      }
       if (keyCode === 37 || keyCode === 39) {
         // Match Android TV: preview while holding a direction, seek on release.
         if (
@@ -94,6 +134,7 @@ export function createPlayerScreenMethods72() {
             stream?.externalUrl ||
             canResolveMediaServerStream(stream) ||
             DirectDebridResolver.canResolveStream(stream, resolveContext) ||
+            UsenetResolver?.canResolveStream?.(stream) ||
             WebOsEngineFsResolver.canResolveStream(stream) ||
             TizenStreamingServerResolver.canResolveStream(stream)
           )
@@ -184,6 +225,9 @@ export function createPlayerScreenMethods72() {
           }
           if (!stream.url && !stream.externalUrl && DirectDebridResolver.canResolveStream(stream, resolveContext)) {
             score += 2;
+          }
+          if (!stream.url && !stream.externalUrl && UsenetResolver?.canResolveStream?.(stream)) {
+            score += 3;
           }
 
           return { stream, score };

@@ -1,4 +1,6 @@
 import { saveReusableStreamLink } from "../../../core/streams/streamLinkReuse.js";
+import { hasClearKeys } from "../../../core/streams/clearKeys.js";
+import { streamProviderHeader } from "../../../core/streams/streamOrdering.js";
 /* eslint-disable no-unused-vars */
 import * as internals from "./streamScreen.js";
 
@@ -8,9 +10,8 @@ export function createStreamScreenMethods08() {
     contentTextDirection,
     getCachedAddonLogoDisplayUrl,
     hasFailedAddonLogo,
-    normalizeAddonLogoUrl,
     requestAddonLogo,
-    resolveAddonLogo,
+    resolveStreamLogo,
     Environment,
     WebOsLunaService,
     renderLoadingIndicator,
@@ -19,7 +20,6 @@ export function createStreamScreenMethods08() {
     escapeHtml,
     buildWebOsDlnaProtocolInfo,
     normalizeExternalLaunchFileName,
-    getAddonBadgeLabel,
     getStreamHeadline,
     getStreamDescriptionLines,
     renderStreamBadges,
@@ -72,6 +72,11 @@ export function createStreamScreenMethods08() {
     },
     async openStreamInNativePlayer(streamId) {
       if (!Environment.isWebOS() || !this.webOsNativePlayerAppId || !WebOsLunaService.isAvailable()) {
+        return;
+      }
+      const selectedStream = this.getFilteredStreams?.().find((stream) => stream.id === streamId) || this.getCurrentStreamCandidate?.();
+      if (hasClearKeys(selectedStream?.behaviorHints?.clearKeys || selectedStream?.raw?.behaviorHints?.clearKeys)) {
+        // The external LG player cannot be handed the ClearKey pairs.
         return;
       }
       if (this.nativePlayerPendingStreamId) {
@@ -195,10 +200,10 @@ export function createStreamScreenMethods08() {
       index,
       streamBadgesEnabled = true,
       badgeSettings = null,
-      { streamKey = index, virtualized = false, virtualRowGap = null, virtualLast = false } = {}
+      { streamKey = index, virtualized = false, virtualRowGap = null, virtualLast = false, previousStream = null } = {}
     ) {
       const headline = getStreamHeadline(stream);
-      const pluginSourceName = String(stream.pluginSourceName || "").trim();
+      const providerHeader = streamProviderHeader(stream, previousStream);
       const partyShared = Boolean(stream.partyShared);
       const partySource = !partyShared && Boolean(this.isPartySourceStream?.(stream));
       const lazyBadges = isPerformanceConstrainedRuntime() && hasStreamBadges(stream, streamBadgesEnabled, badgeSettings);
@@ -213,7 +218,7 @@ export function createStreamScreenMethods08() {
       const descriptionLines = getStreamDescriptionLines(stream);
       let addonIdentity = "";
       if (showAddonLogo) {
-        const addonLogoUrl = normalizeAddonLogoUrl(stream.addonLogo) || resolveAddonLogo(stream.addonName, this.addonLogoLookup);
+        const addonLogoUrl = resolveStreamLogo(stream, this.addonLogoLookup);
         const cachedAddonLogoUrl = getCachedAddonLogoDisplayUrl(addonLogoUrl);
         let displayAddonLogoUrl = cachedAddonLogoUrl || "";
         if (addonLogoUrl && !displayAddonLogoUrl && !hasFailedAddonLogo(addonLogoUrl)) {
@@ -222,18 +227,12 @@ export function createStreamScreenMethods08() {
             displayAddonLogoUrl = getCachedAddonLogoDisplayUrl(addonLogoUrl);
           }
         }
-        const addonBadgeLabel = escapeHtml(getAddonBadgeLabel(stream.addonName || ""));
-        // Tizen fast path: the old branch forced eager+sync decode on
-        // constrained runtimes (a decode storm mid-transition). Lazy+async
-        // everywhere: near-viewport logos still resolve immediately.
-        const addonLogoLoading = "lazy";
-        const addonLogoDecoding = "async";
         const addonBadge = displayAddonLogoUrl
-          ? `<img src="${escapeHtml(displayAddonLogoUrl)}" alt="${escapeHtml(stream.addonName || "Addon")}" data-addon-logo="${escapeHtml(addonLogoUrl)}" decoding="${addonLogoDecoding}" loading="${addonLogoLoading}" referrerpolicy="no-referrer" /><span hidden>${addonBadgeLabel}</span>`
-          : `<span>${addonBadgeLabel}</span>`;
+          ? `<div class="stream-route-addon-badge"><img src="${escapeHtml(displayAddonLogoUrl)}" alt="" data-addon-logo="${escapeHtml(addonLogoUrl)}" decoding="async" loading="lazy" referrerpolicy="no-referrer" /></div>`
+          : "";
         addonIdentity = `
               <div class="stream-route-card-side">
-                <div class="stream-route-addon-badge">${addonBadge}</div>
+                ${addonBadge}
                 <div class="stream-route-addon-name" dir="${contentTextDirection(stream.addonName || "Addon")}">${escapeHtml(stream.addonName || "Addon")}</div>
               </div>`;
       }
@@ -244,6 +243,7 @@ export function createStreamScreenMethods08() {
           : "";
       return `
           <div class="stream-route-card-row${partyShared ? " is-party-shared" : ""}" data-stream-key="${escapeHtml(String(streamKey))}" data-stream-row="${index}"${virtualRowStyle}>
+            ${providerHeader ? `<div class="stream-route-provider-label" dir="${contentTextDirection(providerHeader)}">${escapeHtml(providerHeader)}</div>` : ""}
             ${partyShared ? `<div class="stream-route-party-label">${escapeHtml(t("party_shared_by", [stream.partyHostName || ""], "Shared by %1$s"))}</div>` : ""}
             <article class="stream-route-card stream-route-card-action focusable${partyShared ? " is-party-marked" : ""}${this.isCardActionFocused(index, "play") ? " focused" : ""}"
                      data-action="playStream"
@@ -254,7 +254,6 @@ export function createStreamScreenMethods08() {
                 ${topBadges || ""}
                 <div class="stream-route-card-heading" dir="${contentTextDirection(headline)}">${escapeHtml(headline)}</div>
                 ${partySource ? `<div class="stream-route-party-source" dir="auto">${escapeHtml(t("party_source", {}, "Party's source"))}</div>` : ""}
-                ${pluginSourceName && pluginSourceName !== stream.addonName ? `<div class="stream-route-plugin-source" dir="${contentTextDirection(pluginSourceName)}">${escapeHtml(pluginSourceName)}</div>` : ""}
                 ${descriptionLines.map((line, lineIndex) => `<div class="stream-route-card-line${lineIndex > 0 ? " secondary" : ""}" dir="${contentTextDirection(line)}">${escapeHtml(line).replace(/([._-])(?=\S)/g, "$1<wbr>")}</div>`).join("")}
                 ${bottomBadges || ""}
               </div>
