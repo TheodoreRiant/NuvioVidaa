@@ -9,7 +9,7 @@ import { writeRuntimeEnvScriptFile } from "./envProperties.mjs";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "..");
 const distDir = path.join(rootDir, "dist");
-const appName = "Nuvio TV";
+const appName = "Nuvio";
 const bundledCssFile = "bundle.css";
 const webOsRuntimeScriptPath = "assets/libs/webOSTV.js";
 const legacyWebOsServiceSourceDirName = "space.nuvio.webos.service";
@@ -180,6 +180,7 @@ async function syncBuild(targetDir) {
   await mkdir(targetDir, { recursive: true });
   await Promise.all([
     syncFolder(targetDir, "assets"),
+    syncFolder(targetDir, "chunks"),
     syncFolder(targetDir, "css"),
     syncFolder(targetDir, "res")
   ]);

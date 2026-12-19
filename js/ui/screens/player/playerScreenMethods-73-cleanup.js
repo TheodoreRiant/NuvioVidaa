@@ -147,6 +147,8 @@ export function createPlayerScreenMethods73() {
         this.clearTrackDiscoveryTimer();
         this.stopLoadingLogoFillAnimation();
         this.resetPlaybackEngineValidation();
+        this.tizenAvPlayRebufferLoopUrl = "";
+        this.tizenAvPlayRebufferLoopAt = [];
         this.clearPlaybackStallGuard();
         this.bufferingActive = false;
         this.clearBufferingSpinnerTimer();
@@ -251,6 +253,9 @@ export function createPlayerScreenMethods73() {
         this.hdrPlaybackSourceKey = "";
         this.hdrPlaybackSourceUrl = "";
         this.hdrPlaybackKey = "";
+        this.hdrPlaybackSourceSnapshot = null;
+        this.hdrPlaybackSnapshot = null;
+        this.hdrManifestVariantCache = null;
         this.hdrPlaybackFirstCheckedAt = 0;
         this.hdrPlaybackCheckedAt = 0;
         this.currentPlaybackIsHdr = undefined;

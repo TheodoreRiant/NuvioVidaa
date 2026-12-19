@@ -365,6 +365,8 @@ export function initializePlayerMountState(params, initialStreamUrl) {
   this.playbackRecoveryActive = false;
   this.playbackRecoveryAttempts = 0;
   this.tizenAvPlayConnectionRetryAttempts = 0;
+  this.tizenAvPlayRebufferLoopUrl = "";
+  this.tizenAvPlayRebufferLoopAt = [];
   this.tizenAvPlayConnectionRetryTimer = null;
   this.tizenAvPlayConnectionRetryBudgetResetTimer = null;
   this.lastEngineFsStallStats = null;
@@ -423,6 +425,9 @@ export function initializePlayerMountState(params, initialStreamUrl) {
   this.hdrPlaybackSourceKey = "";
   this.hdrPlaybackSourceUrl = "";
   this.hdrPlaybackKey = "";
+  this.hdrPlaybackSourceSnapshot = null;
+  this.hdrPlaybackSnapshot = null;
+  this.hdrManifestVariantCache = null;
   this.hdrPlaybackFirstCheckedAt = 0;
   this.hdrPlaybackCheckedAt = 0;
   this.currentPlaybackIsHdr = undefined;
