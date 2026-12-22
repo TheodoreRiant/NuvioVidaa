@@ -9,6 +9,12 @@ import {
   removeDrmSignaling,
   type BlockCipher
 } from "./cenc";
+import {
+  AdaptiveAudioMeter,
+  clearAdaptiveAudioSink,
+  installAdaptiveAudioTap,
+  setAdaptiveAudioSink
+} from "./adaptiveAudioMeter";
 import { FileSource } from "./fileSource";
 import { getShaka } from "./shaka";
 
@@ -39,6 +45,7 @@ function adaptiveKind(url: string, mimeType: string) {
 class Session {
   video: any = null;
   file: FileSource | null = null;
+  adaptiveMeter: AdaptiveAudioMeter | null = null;
   adaptive: any = null;
   closed = false;
   wantsPlay = false;
@@ -51,6 +58,9 @@ class Session {
   rate = 1;
   volume = 1;
   audio = -1;
+  aspect: Scaling = "ORIGINAL";
+  viewportZoom = 100;
+  // Only for the decoder-header fallback, never combined with a viewport crop.
   zoom = 100;
   sampling = false;
   timer: any = null;
@@ -72,11 +82,12 @@ class Session {
       this.lastPosition = video.currentTime;
     }
     const buffered = video.buffered;
+    this.adaptiveMeter?.tick();
     this.send(this.id, {
       event,
-      audioLevels: this.file?.takeLevels?.(),
+      audioLevels: this.file?.takeLevels?.() || this.adaptiveMeter?.takeLevels?.(),
       state: {
-        canMeasureAudio: Boolean(this.file?.canMeasure),
+        canMeasureAudio: Boolean(this.file?.canMeasure || this.adaptiveMeter?.canMeasure),
         time: video.currentTime,
         duration: Number.isFinite(video.duration) ? video.duration : null,
         readyState: video.readyState,
@@ -144,6 +155,11 @@ class Session {
 
   async openAdaptive(mimeType: string) {
     const api = getShaka();
+    const meter = new AdaptiveAudioMeter(() => Number(this.video?.currentTime) || 0);
+    this.adaptiveMeter = meter;
+    setAdaptiveAudioSink(meter);
+    installAdaptiveAudioTap();
+    if (this.sampling) meter.measure(true, this.resumeAt ?? 0);
     const player = (this.adaptive = new api.Player());
     player.addEventListener("error", (event: any) => {
       if (event.detail.severity === api.util.Error.Severity.CRITICAL) this.fail(event.detail);
@@ -255,13 +271,17 @@ class Session {
     this.lastPosition = time;
     if (!(this.video?.readyState > 0)) return;
     if (this.file) await this.file.seek(time);
-    else this.video.currentTime = time;
+    else {
+      this.video.currentTime = time;
+      this.adaptiveMeter?.seek(time);
+    }
   }
 
   async selectAudio(index: number) {
     if (this.adaptive) {
       const track = this.adaptive.getAudioTracks()[index];
       if (track) {
+        if (index !== this.audio) this.adaptiveMeter?.resetTrack();
         this.audio = index;
         this.adaptive.selectAudioTrack(track);
       }
@@ -280,6 +300,11 @@ class Session {
     this.closed = true;
     clearInterval(this.timer);
     this.file?.close();
+    if (this.adaptiveMeter) {
+      clearAdaptiveAudioSink(this.adaptiveMeter);
+      this.adaptiveMeter.close();
+      this.adaptiveMeter = null;
+    }
     const { video } = this;
     if (!video) return;
     try {
@@ -298,7 +323,8 @@ export class NativePlayer {
   constructor(
     readonly send: Send,
     readonly onVideo: (video: any) => void,
-    readonly onScaling: (scaling: Scaling) => void
+    readonly onScaling: (scaling: Scaling) => void,
+    readonly setViewport?: (zoom: number) => boolean | undefined
   ) {}
 
   run(session: Session, task: () => Promise<unknown>) {
@@ -314,6 +340,7 @@ export class NativePlayer {
     if (!session) return;
     this.session = null;
     session.closed = true;
+    if (session.viewportZoom !== 100) this.setViewport?.(100);
     this.onVideo(null);
     // Ends a load that is still waiting for the network.
     void session.adaptive?.destroy();
@@ -357,6 +384,7 @@ export class NativePlayer {
     }
     next.sampling = current.sampling;
     next.zoom = current.zoom;
+    next.aspect = current.aspect;
     next.audio = current.audio;
     next.volume = current.volume;
     next.rate = current.rate;
@@ -371,6 +399,45 @@ export class NativePlayer {
     NuvioEngine.resumePoint("", 0);
     const session = this.session;
     if (session) this.run(session, () => session.open(this.onVideo));
+  }
+
+  surfaceReady(video: VideoPlayer) {
+    const session = this.session;
+    if (!session || session.video !== video || this.background) return;
+    session.viewportZoom = 100;
+    if (session.aspect !== "ORIGINAL" || session.zoom !== 100) this.applyAspect(session);
+  }
+
+  private applyAspect(session: Session) {
+    this.run(session, async () => {
+      const mode = session.aspect;
+      const zoom = mode === "SLIGHT_ZOOM" ? 115 : mode === "CINEMA_ZOOM" ? 133 : 100;
+      if (session.zoom === 100 && zoom !== 100 && this.setViewport) {
+        const applied = this.setViewport(zoom);
+        // Wait for surfaceReady if the preference arrived before the view.
+        if (applied === undefined) return;
+        if (applied) {
+          session.viewportZoom = zoom;
+          this.onScaling("ORIGINAL");
+          return;
+        }
+      }
+      if (session.viewportZoom !== 100) {
+        // Never stack two zoom methods if the surface disappears mid-switch.
+        if (!this.setViewport?.(100)) return;
+        session.viewportZoom = 100;
+      }
+      if (session.file?.canZoom && zoom !== session.zoom) {
+        session.zoom = zoom;
+        const time = session.video.currentTime;
+        session.file.close();
+        await session.openFile(time);
+        if (session.closed) return;
+        session.video.playbackRate = session.rate;
+        if (session.wantsPlay) session.start();
+      }
+      this.onScaling(session.file?.cropped ? "ORIGINAL" : mode);
+    });
   }
 
   handle(message: any) {
@@ -413,23 +480,12 @@ export class NativePlayer {
       case "meter":
         session.sampling = message.enable === true;
         session.file?.measure(session.sampling);
+        session.adaptiveMeter?.measure(session.sampling);
         return;
-      case "aspect": {
-        const zoom =
-          message.mode === "SLIGHT_ZOOM" ? 115 : message.mode === "CINEMA_ZOOM" ? 133 : 100;
-        return this.run(session, async () => {
-          if (session.file?.canZoom && zoom !== session.zoom) {
-            session.zoom = zoom;
-            const time = session.video.currentTime;
-            session.file.close();
-            await session.openFile(time);
-            if (session.closed) return;
-            session.video.playbackRate = session.rate;
-            if (session.wantsPlay) session.start();
-          }
-          this.onScaling(session.file?.cropped ? "ORIGINAL" : message.mode);
-        });
-      }
+      case "aspect":
+        session.aspect = message.mode;
+        if (!this.background) this.applyAspect(session);
+        return;
       case "rate":
         session.rate = message.rate;
         if (session.video) session.video.playbackRate = message.rate;
