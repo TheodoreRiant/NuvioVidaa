@@ -1,4 +1,3 @@
-/* eslint-disable no-unused-vars */
 import * as internals from "./metaDetailsScreenContext.js";
 import { seasonDisplayName } from "./seasonNavigation.js";
 
@@ -106,7 +105,7 @@ export function createMetaDetailsScreenMethods10() {
           this.episodeThumbObserver = new IntersectionObserver(
             (entries) => {
               entries.forEach((entry) => {
-                if (entry.isIntersecting) {
+                if (entry.isIntersecting || entry.intersectionRatio > 0) {
                   this.applyEpisodeThumb(entry.target);
                   try {
                     this.episodeThumbObserver.unobserve(entry.target);
@@ -205,7 +204,9 @@ export function createMetaDetailsScreenMethods10() {
       }
     },
     syncEpisodeTitleMarquee() {
-      const focusedTitle = this.container?.querySelector(".series-episode-card.focused .series-episode-title") || null;
+      const focusedTitle = this.container?.querySelector(
+          ".series-episode-card.focused .series-episode-title, .detail-trailer-card.focused .detail-trailer-subtitle"
+        ) || null;
       if (this.episodeMarqueeTitle && this.episodeMarqueeTitle !== focusedTitle) {
         this.clearEpisodeTitleMarquee(this.episodeMarqueeTitle);
       }
