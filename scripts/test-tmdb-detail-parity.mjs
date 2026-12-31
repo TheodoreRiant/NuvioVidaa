@@ -514,6 +514,7 @@ async function loadScreen(
     computeNextEpisodeToWatch() {},
     resolveInitialSelectedSeason() {},
     refreshLibraryMembership() {},
+    searchContinueWatchingSources() {},
     maybeAutoOpenContinueWatchingStream() {},
     playbackRequests: 0,
     maybePlayOnLoad() {
@@ -739,7 +740,7 @@ test("a slow add-on cannot hold a Continue Watching card, which opens its own ep
   await flush();
   api.advance(4_500);
   await loading;
-  assert.deepEqual(plain(target), { id: "7:2:3", season: 2, episode: 3 });
+  assert.deepEqual(plain(target), { id: "7:2:3", season: 2, episode: 3, title: "" });
 });
 
 test("a failed tracking request leaves the detail page usable", async () => {

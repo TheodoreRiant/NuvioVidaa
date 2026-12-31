@@ -10,7 +10,8 @@ service manager. It includes the app under `web/`, the local companion, the Engi
 `vidaa.json` with SHA-256 for every file, and the configured app environment. Run it with Node 20
 and open http://127.0.0.1:8810/. On a VIDAA TV, Nuvio TV Installer writes the extracted package
 under `/APPS/nuvio-app/versions/<version>-<hash>/`, points `/APPS/nuvio-app/current` at it, and
-registers the `nuvio-tv` ExtJSService (`autoStart`) and tile in the TV registries. The tile,
+registers the `nuvio-tv` ExtJSService (`autoStart`, through the `/APPS/pkgs/nuvio-tv-service.js`
+launcher) and tile in the TV registries. The tile,
 name, icon and web assets are the same Nuvio app used on the other TV targets. The TV runs the
 service on its own Node runtime; no computer, phone, root, DNS or router change is needed after
 installation. Only a one-time TV Browser page served by the Installer is required to transfer
@@ -29,6 +30,7 @@ the real error code and message (URLs removed) instead of a generic failure.
 | Usenet in a worker, started by the first NZB                       | `usenet.cjs`, `usenet-worker.cjs`   |
 | Redacted service log ring and previous-session log file            | `log-buffer.cjs`                    |
 | Short-lived LAN log share started from the app console             | `log-share.cjs`                     |
+| Embedded subtitle parser isolated in a child Node process          | `subtitle-worker.cjs`               |
 
 Private requests need the page origin and a token created at every start. The service never
 connects to loopback or link-local addresses: a TV can run its own privileged services there.

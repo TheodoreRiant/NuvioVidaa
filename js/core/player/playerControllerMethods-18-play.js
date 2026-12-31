@@ -6,6 +6,7 @@ import { normalizeClearKeys } from "../streams/clearKeys.js";
 import { describeSourceHost, isDirectMediaProbeResponse, resolveTizenDirectRedirect } from "../../platform/tizen/tizenRedirectResolver.js";
 import { findExpiringLink } from "../streams/expiringLinks.js";
 import { ExpiringHlsSession } from "./expiringHls.js";
+import { openTizenMkvSession } from "./tizenMkvSubtitles.js";
 import * as internals from "./playerController.js";
 
 export function createPlayerControllerMethods18() {
@@ -168,6 +169,13 @@ export function createPlayerControllerMethods18() {
             return;
           }
         }
+        if (!forceEngine && !Platform.isTizen() && !this.video.loadNativeSource && this.isLikelyDashMimeType(sourceType)) {
+          // Same for dash.js, which is only offered once loaded.
+          await this.ensureAdaptiveLibrariesForSource(sourceType, "dash.js");
+          if (!this.isPlaybackRequestActive(playToken, requestedUrl)) {
+            return;
+          }
+        }
         let preferredEngine = forceEngine || this.choosePlaybackEngine(url, sourceType, itemType);
         if (this.currentClearKeys && !this.video.loadNativeSource) {
           // ClearKey only exists in the MSE path: the native pipelines cannot be
@@ -192,7 +200,13 @@ export function createPlayerControllerMethods18() {
         let tizenAvPlayFallbackForProxyUnavailable = false;
         const canUseTizenPlaybackProxy =
           Platform.isTizen() && (this.canUseAvPlay() || preferredEngine === "hls.js" || preferredEngine === "native-hls");
-        const playbackProxy = canUseTizenPlaybackProxy ? TizenPlaybackProxy : Platform.isWebOS() ? WebOsPlaybackProxy : hasVidaaRuntime() && !isInlineHls ? VidaaPlaybackProxy : null;
+        const playbackProxy = canUseTizenPlaybackProxy
+          ? TizenPlaybackProxy
+          : Platform.isWebOS()
+            ? WebOsPlaybackProxy
+            : hasVidaaRuntime() && !isInlineHls
+              ? VidaaPlaybackProxy
+              : null;
         const isTizenAvPlayVod =
           Platform.isTizen() &&
           preferredEngine === this.getPlatformAvplayEngineName() &&
@@ -451,6 +465,27 @@ export function createPlayerControllerMethods18() {
         this.video.removeAttribute("src");
         this.video.load();
         this.resetNativeMediaState();
+        // Keep resume pending while the MKV service opens. Otherwise a video
+        // event can seek the empty HTML element before AVPlay takes over.
+        let mkvSession = null;
+        if (
+          isTizenAvPlayVod &&
+          !tizenProxyUnavailable &&
+          !forceEngine &&
+          !isAdaptiveSource &&
+          sourceType !== "video/mp4" &&
+          !this.currentClearKeys &&
+          !routedThroughLocalProxy &&
+          !forceTizenLocalProxy &&
+          !Object.keys(requestHeaders || {}).length &&
+          !this.isEngineFsPlaybackUrl(playbackUrl)
+        ) {
+          mkvSession = await openTizenMkvSession(this, requestedUrl, playbackUrl, playToken);
+          if (!this.isPlaybackRequestActive(playToken, playbackUrl)) {
+            mkvSession?.close();
+            return;
+          }
+        }
         if (this.playbackTeardownPendingToken === playToken) {
           this.playbackTeardownPendingToken = 0;
         }
@@ -472,7 +507,12 @@ export function createPlayerControllerMethods18() {
             ? { url: requestedUrl, viaLocalProxy: routedThroughLocalProxy }
             : null;
         if (preferredEngine === this.getPlatformAvplayEngineName()) {
-          const avplayStarted = this.playWithAvPlay(playbackUrl, requestHeaders, sourceType, playToken);
+          let avplayStarted = false;
+          if (mkvSession) {
+            avplayStarted = this.playWithAvPlay(mkvSession.url, {}, sourceType, playToken, playbackUrl, mkvSession);
+            if (!avplayStarted) mkvSession.close();
+          }
+          if (!avplayStarted) avplayStarted = this.playWithAvPlay(playbackUrl, requestHeaders, sourceType, playToken);
           if (!avplayStarted) {
             if (tizenAvPlayFallbackForProxyUnavailable) {
               this.isPlaying = false;

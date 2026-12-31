@@ -4,6 +4,7 @@ const path = require("node:path");
 const { createTransport, readLimited } = require("./transport.cjs");
 const { createLogBuffer } = require("./log-buffer.cjs");
 const { createLogShare } = require("./log-share.cjs");
+const { createSubtitleWorker } = require("./subtitle-worker-client.cjs");
 const { createTorrents } = require("./torrents.cjs");
 const { createUsenet } = require("./usenet.cjs");
 const { handlePhoneService } = require("../vega/companion/phoneServices.js");
@@ -12,12 +13,6 @@ const phoneServices = [
   require("../services/phone-config.cjs"),
   require("../services/custom-poster-config.cjs")
 ];
-const reader = require("../services/webos/src/bitmapSubtitles.js");
-const mp4 = require("../services/tizen/runtime/tx3g-subtitle-parser.cjs");
-const {
-  parseMatroskaTracks,
-  matroskaTracksOffset
-} = require("../js/data/repository/matroskaTrackMetadata.js");
 const { validatePluginFetchRequest } = require("../js/core/player/pluginSecurity.js");
 
 // The settings screens call these pages on the port reported by "health".
@@ -33,9 +28,9 @@ const TRANSIENT_SUBTITLE_CODES = new Set([
 ]);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-function defaultServiceLogFile() {
+function defaultServiceLogFile(dataRoot) {
   if (process.env.NUVIO_VIDAA_SERVICE_LOG_FILE) return process.env.NUVIO_VIDAA_SERVICE_LOG_FILE;
-  const match = /^(\/APPS\/nuvio-app)(?:\/|$)/.exec(__dirname || "");
+  const match = /^(\/APPS\/nuvio-app)(?:\/|$)/.exec(dataRoot || __dirname || "");
   return match ? path.join(match[1], "previous-service-log.json") : "";
 }
 
@@ -46,8 +41,9 @@ function errorText(error, fallback = "VIDAA service request failed") {
 }
 
 function createCompanion(options = {}) {
+  const directory = options.directory || __dirname;
   const serviceLogs = createLogBuffer({
-    file: options.logFile === undefined ? defaultServiceLogFile() : options.logFile,
+    file: options.logFile === undefined ? defaultServiceLogFile(options.dataRoot) : options.logFile,
     captureConsole: options.captureLogs !== false,
     maxEntries: options.maxLogEntries
   });
@@ -56,10 +52,13 @@ function createCompanion(options = {}) {
     ttlMs: options.logShareTtlMs
   });
   const transport = createTransport(options.open);
-  const torrents = createTorrents(options.engine);
-  const usenet = createUsenet(options.engine);
+  const subtitleWorker = createSubtitleWorker({
+    directory,
+    workerPath: options.subtitleWorkerPath
+  });
+  const torrents = createTorrents({ directory, ...(options.engine || {}) });
+  const usenet = createUsenet({ directory, ...(options.engine || {}) });
   const token = randomBytes(32).toString("hex");
-  const containers = new Map();
   const sources = new Map();
   let lastError = null;
   const health = {
@@ -82,44 +81,26 @@ function createCompanion(options = {}) {
         throw Error("Invalid media path");
       return target.href;
     }
-    if (!sources.has(target.href)) {
-      if (sources.size >= 48) sources.delete(sources.keys().next().value);
-      sources.set(target.href, origin + transport.media(target.href, {}));
-    }
-    return sources.get(target.href);
-  }
-  async function readTracks(url) {
-    const size = 1024 * 1024;
-    const read = async (offset) =>
-      (await reader.matroska.requestRange(url, offset, offset + size - 1, size)).buffer;
-    const head = await read(0);
-    const isMp4 = head.toString("latin1", 4, 8) === "ftyp";
-    if (containers.size >= 48) containers.delete(containers.keys().next().value);
-    containers.set(url, isMp4);
-    if (isMp4) return { tracks: await mp4.listTx3gTracks({ url }) };
-    let tracks = parseMatroskaTracks(head);
-    if (!tracks.length) {
-      const offset = matroskaTracksOffset(head);
-      if (Number.isSafeInteger(offset) && offset > 0)
-        tracks = parseMatroskaTracks(await read(offset));
-    }
-    return { tracks };
+    // The subtitle worker reads the media host directly, as the validated
+    // 1.8.3 extractor did on the projector. Relaying its range requests
+    // through this service process made the whole service restart on a real
+    // film with an embedded SRT track.
+    return target.href;
   }
   async function extractEmbeddedSubtitle(method, p, origin) {
     const run = async () => {
       const url = localSource(p.url, origin);
-      if (!containers.has(url)) await readTracks(url);
-      const methods = {
-        embeddedSubtitleTimeline: containers.get(url)
-          ? mp4.extractTx3gTimeline
-          : reader.getEmbeddedTextSubtitleTimeline,
-        embeddedSubtitleTextWindow: containers.get(url)
-          ? mp4.extractTx3gWindow
-          : reader.getEmbeddedTextSubtitleWindow,
-        bitmapSubtitlePrepare: reader.prepareBitmapSubtitleSource,
-        bitmapSubtitleWindow: reader.getBitmapSubtitleWindow
-      };
-      return methods[method]({ ...p, url });
+      const parameters = { ...p, url };
+      if (method === "bitmapSubtitleWindow") {
+        // A 120 s window of a 4K PGS track grew the worker and its reply until
+        // the whole service restarted. Keep each reply bounded; the app
+        // reloads the next 30 s window before this one ends.
+        const startSeconds = Math.max(0, Number(p.startSeconds) || 0);
+        const endSeconds = Math.max(startSeconds + 1, Number(p.endSeconds) || startSeconds + 30);
+        parameters.startSeconds = startSeconds;
+        parameters.endSeconds = Math.min(endSeconds, startSeconds + 30);
+      }
+      return subtitleWorker.request(method, parameters);
     };
     try {
       return await run();
@@ -146,6 +127,7 @@ function createCompanion(options = {}) {
           recentLogs: serviceLogs.getLogs(),
           previousLogs: serviceLogs.getPreviousLogs(),
           logShare: Boolean(logShare.state),
+          subtitleWorker: subtitleWorker.status(),
           node: process.versions.node
         };
       case "startLogShare":
@@ -169,9 +151,8 @@ function createCompanion(options = {}) {
       case "cancel":
         return { cancelled: transport.cancel(p.requestId) };
       case "clearCache":
-        reader.clearBitmapSubtitleCaches();
         sources.clear();
-        containers.clear();
+        await subtitleWorker.clear().catch(() => {});
         return { cleared: true };
       case "torrentOpen":
       case "torrentStream":
@@ -180,7 +161,7 @@ function createCompanion(options = {}) {
       case "torrentCacheClear":
         return torrents.action(method, p, origin);
       case "tracks":
-        return readTracks(localSource(p.url, origin));
+        return subtitleWorker.request("tracks", { url: localSource(p.url, origin) });
       case "embeddedSubtitleTimeline":
       case "embeddedSubtitleTextWindow":
       case "bitmapSubtitlePrepare":
@@ -275,13 +256,13 @@ function createCompanion(options = {}) {
       );
     },
     close() {
+      subtitleWorker.stop();
       logShare.stop();
       serviceLogs.close();
       torrents.stop();
       usenet.stop();
       for (const service of phoneServices) service.stopAll();
       transport.close();
-      reader.clearBitmapSubtitleCaches();
     }
   };
 }
