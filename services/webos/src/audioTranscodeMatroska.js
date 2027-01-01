@@ -83,8 +83,11 @@ function packets(b, e) {
   if (p !== e.dataEnd) throw Error("lacing-end");
   return { track: tn.n, relative, frames };
 }
+function hasDtsCore(b) {
+  return b.length >= 8 && b.readUInt32BE(0) === 0x7ffe8001;
+}
 function dtsSamples(b) {
-  if (b.length < 8 || b.readUInt32BE(0) !== 0x7ffe8001) throw Error("dts-header");
+  if (!hasDtsCore(b)) throw Error("dts-header");
   return ((((b[4] & 1) << 6) | (b[5] >> 2)) + 1) * 32;
 }
 // FLAC frame header: the block size code, then a UTF-8 coded frame number
@@ -118,6 +121,7 @@ function parse(b, start, track, format, rate, spare) {
   const slots = [],
     input = [];
   let sourceSamples = 0;
+  let skippedDtsBlocks = 0;
   let first = null,
     last = null;
   const inputPts = [];
@@ -157,6 +161,17 @@ function parse(b, start, track, format, rate, spare) {
         else previousSlot = null;
         continue;
       }
+      // A damaged first lace must not prevent decoding the following DTS core.
+      if (format === "dts" && !input.length && !hasDtsCore(p.frames[0])) {
+        const firstCore = p.frames.findIndex(hasDtsCore);
+        if (firstCore < 0) {
+          if (++skippedDtsBlocks >= 8) throw Error("dts-header");
+          slots.push({ e, drop: true });
+          continue;
+        }
+        p.relative += (firstCore * dtsSamples(p.frames[firstCore])) / perMs;
+        p.frames = p.frames.slice(firstCore);
+      }
       if (format === "truehd" && input.length + p.frames.length > 16384)
         throw Error("audio-packet-budget");
       const pts = clock + p.relative,
@@ -177,6 +192,7 @@ function parse(b, start, track, format, rate, spare) {
       last = pts + duration;
     }
   }
+  if (first === null && skippedDtsBlocks) throw Error("dts-header");
   if (first === null)
     // Video after the selected audio ends is valid; leave this unit untouched.
     return {
@@ -342,4 +358,65 @@ function project(ctx, frames, anchor, firstFrame, frameBytes, drop) {
   }
   return { out, used };
 }
-module.exports = { parse, project, children, packets, size, voidPad, dtsSamples, flacSamples };
+// Replace the audio of a unit with silent frames, in place. Only its first `known`
+// bytes hold data: the rest of the Cluster they reach, and whatever follows, is empty.
+function silence(b, known, track, frame) {
+  const blank = (from, to) => {
+    if (to - from >= 2) voidPad(to - from).copy(b, from);
+  };
+  const silent = (e, block) => {
+    const number = vint(b, block.dataStart);
+    if (number.n !== track) return;
+    const relative = b.readInt16BE(block.dataStart + number.w);
+    const content = Buffer.concat([
+      b.subarray(block.dataStart, block.dataStart + number.w + 2),
+      Buffer.from([0x80]),
+      frame
+    ]);
+    const element = Buffer.concat([Buffer.from([0xa3]), size(content.length), content]);
+    const spare = e.declaredDataEnd - e.start - element.length;
+    // A frame lasts 32 ms, longer than most of the blocks it replaces.
+    if (spare < 0 || spare === 1 || relative < nextMs) return blank(e.start, e.declaredDataEnd);
+    element.copy(b, e.start);
+    blank(e.start + element.length, e.declaredDataEnd);
+    nextMs = relative + 32;
+  };
+  let nextMs = -Infinity;
+  let p = 0;
+  let end = b.length;
+  while (p < b.length) {
+    if (p >= end) end = b.length;
+    const limit = Math.min(known, end);
+    const e = p < limit ? t.readElement(b, p, limit, true) : null;
+    if (e && e.id === 0x1f43b675 && e.totalSize && end === b.length) {
+      p = e.dataStart;
+      end = Math.min(b.length, e.declaredDataEnd);
+      nextMs = -Infinity;
+      continue;
+    }
+    if (!e || e.truncated || e.declaredDataEnd <= p) {
+      blank(p, end);
+      p = end;
+      continue;
+    }
+    if (e.id === 0xbf) blank(e.start, e.declaredDataEnd);
+    else if (e.id === 0xa3) silent(e, e);
+    else if (e.id === 0xa0) {
+      const block = children(b, e.dataStart, e.dataEnd).find((x) => x.id === 0xa1);
+      if (block) silent(e, block);
+    }
+    p = e.declaredDataEnd;
+  }
+}
+module.exports = {
+  parse,
+  project,
+  silence,
+  children,
+  packets,
+  size,
+  voidPad,
+  dtsSamples,
+  hasDtsCore,
+  flacSamples
+};

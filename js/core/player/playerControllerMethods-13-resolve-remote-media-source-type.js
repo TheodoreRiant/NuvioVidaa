@@ -1,8 +1,12 @@
+import { inspectPlaylist, guardPlaylistTransfer } from "./playlistResponse.js";
 import { createStreamRedirectReporter } from "./streamRedirect.js";
 import { applyAdaptiveRequestHeaders } from "./adaptiveRequestHeaders.js";
 import { createClearKeyPlaylistLoader } from "./clearKeyEme.js";
 import { createExpiringHlsLoader } from "./expiringHls.js";
 import { createDelayedAudioStreamController } from "./hlsAudioDelay.js";
+import { createMpegAudioBufferController } from "./hlsMpegAudioTiming.js";
+import { createLiveStartPlaylistLoader } from "./liveHlsStart.js";
+import { nudgeStuckLiveBuffer } from "./hlsStuckBuffer.js";
 import { stripAudioAdaptationSets } from "./dashVideoOnlyManifest.js";
 import * as internals from "./playerController.js";
 
@@ -43,6 +47,15 @@ export function createPlayerControllerMethods13() {
       const normalizedSourceType =
         this.resolveRuntimeSourceType(sourceType) || this.resolveRuntimeSourceType(this.guessMediaMimeType(url)) || null;
       if (
+        this.isLikelyHlsMimeType(normalizedSourceType) &&
+        /^https?:\/\//i.test(url) &&
+        !this.isLivePlaybackItemType(itemType || this.currentItemType) &&
+        !this.currentClearKeys
+      ) {
+        const videoType = await inspectPlaylist(url, this.headersForHls(requestHeaders), true);
+        return videoType || normalizedSourceType;
+      }
+      if (
         !Platform.isWebOS() ||
         !this.isLivePlaybackItemType(itemType || this.currentItemType) ||
         !this.isRemoteDirectHttpSource(url) ||
@@ -67,6 +80,7 @@ export function createPlayerControllerMethods13() {
       const delayedAudioController = this.currentStreamAudioDelay
         ? createDelayedAudioStreamController(Hls, this.currentStreamAudioDelay)
         : null;
+      const mpegAudioController = createMpegAudioBufferController(Hls);
       return {
         autoStartLoad: false,
         enableWorker: !isWebOs,
@@ -119,6 +133,7 @@ export function createPlayerControllerMethods13() {
         xhrSetup: (xhr, url) => {
           // An inline playlist has no server to send headers to.
           if (/^data:/i.test(url)) return;
+          if (xhr.addEventListener) guardPlaylistTransfer(xhr);
           Object.entries(forwardedHeaders).forEach(([headerName, headerValue]) => {
             try {
               xhr.setRequestHeader(headerName, headerValue);
@@ -144,6 +159,10 @@ export function createPlayerControllerMethods13() {
         // The ClearKey pairs are already in the CDM: skip the key tag hls.js
         // would otherwise download (see createClearKeyPlaylistLoader).
         ...(expiringLoader || clearKeyLoader ? { loader: expiringLoader || clearKeyLoader } : {}),
+        ...(isLivePlayback && Hls?.DefaultConfig?.loader
+          ? { pLoader: createLiveStartPlaylistLoader(expiringLoader || clearKeyLoader || Hls.DefaultConfig.loader) }
+          : {}),
+        ...(mpegAudioController ? { bufferController: mpegAudioController } : {}),
         ...(delayedAudioController ? { audioStreamController: delayedAudioController } : {})
       };
     },
@@ -294,6 +313,8 @@ export function createPlayerControllerMethods13() {
           hlsErrorDetails: String(data.details || "")
         });
       });
+
+      if (this.isLivePlaybackItemType?.() === true) nudgeStuckLiveBuffer(hls, Hls, this.video);
 
       // Android resets its retry budget once playback progresses again.
       hls.on(Hls.Events.FRAG_BUFFERED, (_, data = {}) => {
