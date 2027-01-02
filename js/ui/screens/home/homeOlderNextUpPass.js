@@ -10,12 +10,14 @@ import { selectContinueWatchingDisplayItems } from "./homeScreenHelpers-09-norma
 import { sortContinueWatchingItemsForDisplay } from "./homeScreenHelpers-07-map-absolute-watched-episode-keys.js";
 import {
   OlderNextUpSeedCheckStore,
+  buildWatchedNextUpEvidence,
   didOlderNextUpSeedProduceCard,
   isOlderNextUpSeedChecked,
   keepsOlderNextUpItem,
   mergeOlderNextUpItems,
   nextUpSeedKey,
-  selectOlderNextUpItems
+  selectOlderNextUpItems,
+  withoutWatchedNextUpCards
 } from "./continueWatchingStability.js";
 
 /**
@@ -44,16 +46,25 @@ export function splitNextUpCandidates(
   };
 }
 
-function applyOlderNextUpDisplay(screen, { olderSeedContentIds }) {
+function applyOlderNextUpDisplay(screen, { olderSeedContentIds, isSettledCard, watchedEvidence }) {
   const showUnairedNextUp = screen.layoutPrefs?.showUnairedNextUp !== false;
   const dismissedKeys = new Set(ContinueWatchingPreferences.getDismissedNextUpKeys());
-  const olderItems = selectOlderNextUpItems(
-    screen.olderNextUpItems,
-    olderSeedContentIds,
-    dismissedKeys,
-    showUnairedNextUp
+  const olderItems = withoutWatchedNextUpCards(
+    selectOlderNextUpItems(
+      screen.olderNextUpItems,
+      olderSeedContentIds,
+      dismissedKeys,
+      showUnairedNextUp
+    ),
+    watchedEvidence
   );
-  const merged = mergeOlderNextUpItems(screen.continueWatchingDisplay, olderItems);
+  const merged = mergeOlderNextUpItems(
+    withoutWatchedNextUpCards(
+      (screen.continueWatchingDisplay || []).filter((item) => !isSettledCard(item)),
+      watchedEvidence
+    ),
+    olderItems
+  );
   const nextDisplay = selectContinueWatchingDisplayItems(
     sortContinueWatchingItemsForDisplay(merged, screen.layoutPrefs?.continueWatchingSortMode).slice(
       0,
@@ -104,6 +115,7 @@ export function startHomeOlderNextUpPass(
     if (!stillCurrent()) {
       return;
     }
+    const watchedEvidence = buildWatchedNextUpEvidence(screen.watchedItems, screen.allProgress);
     const checks = OlderNextUpSeedCheckStore.all();
     const shownContentIds = new Set(
       (screen.olderNextUpItems || [])
@@ -173,10 +185,22 @@ export function startHomeOlderNextUpPass(
       });
       OlderNextUpSeedCheckStore.save(checks);
 
-      if (resolved.length) {
-        screen.olderNextUpItems = mergeOlderNextUpItems(screen.olderNextUpItems, resolved);
-      }
-      applyOlderNextUpDisplay(screen, { olderSeedContentIds });
+      // Android also removes the card of a series the lookup found nothing left to offer for.
+      const settledContentIds = new Set(
+        batch
+          .map((seed) => String(seed?.contentId || "").trim())
+          .filter((contentId) => !unresolvedContentIds.has(contentId))
+      );
+      const isSettledCard = (item) =>
+        item?.isNextUp && settledContentIds.has(String(item.contentId || "").trim());
+      screen.olderNextUpItems = withoutWatchedNextUpCards(
+        mergeOlderNextUpItems(
+          (screen.olderNextUpItems || []).filter((item) => !isSettledCard(item)),
+          resolved
+        ),
+        watchedEvidence
+      );
+      applyOlderNextUpDisplay(screen, { olderSeedContentIds, isSettledCard, watchedEvidence });
     }
   };
 

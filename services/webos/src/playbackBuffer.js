@@ -17,6 +17,7 @@ function resolveUrl(base, location) {
 var HISTORY_BYTES = 2 * 1024 * 1024;
 var SKIP_BYTES = 1024 * 1024;
 var READ_CHUNK_BYTES = 256 * 1024;
+var GATHER_MS = 20;
 var SMALL_REQUEST_BYTES = 4 * 1024 * 1024;
 var MIN_FREE_MB = 100;
 var ACTIVE_RANGE_ALLOWANCE_MB = 4;
@@ -682,7 +683,11 @@ function openPart(session, part) {
       if (session.parts[0] === part && part.start <= session.hi) advanceOverParts(session);
     });
     res.on("end", function () {
-      if (!current()) return;
+      if (!current()) {
+        // Its last bytes already joined the buffer: go on even if nobody is reading.
+        if (part.req === request && part.pos >= part.end) pumpParts(session);
+        return;
+      }
       if (part.pos < part.end) {
         fail(0);
         return;
@@ -1170,6 +1175,7 @@ function createSessionWithConfig(config) {
     sniffDone: false,
     headBytes: Buffer.alloc(0),
     eof: false,
+    conversion: false,
     error: null,
     fallback: false,
     fallbackReason: "",
@@ -1312,6 +1318,12 @@ function sendFallback(res, session) {
       res.destroy();
     } catch (_) {}
   }
+}
+
+function delay(ms) {
+  return new Promise(function (resolve) {
+    setTimeout(resolve, ms);
+  });
 }
 
 function waitDrain(res) {
@@ -1538,11 +1550,16 @@ function serveLocal(session, req, res) {
     var needsRestart = start < session.lo || start > session.hi + SKIP_BYTES;
     // Bytes that do not fit yet arrive only when the player reads the main stream,
     // and it may be waiting for this probe first.
+    // The seek index sits at the end of the file: moving the buffer there and back
+    // would throw away the start of the video. So would the headers a conversion looks
+    // up, as it moves the buffer with readRange.
+    var readsApart =
+      needsRestart &&
+      (session.conversion || (session.delivered && total - start <= SMALL_REQUEST_BYTES));
     if (
       (needsRestart || end >= session.hi + roomForWrite(session)) &&
       rangeLength <= SMALL_REQUEST_BYTES &&
-      existingPrimary &&
-      !existingPrimary.closed
+      ((existingPrimary && !existingPrimary.closed) || readsApart)
     ) {
       await serveAuxiliaryRange(session, res, start, end, total);
       return;
@@ -1603,6 +1620,9 @@ function serveLocal(session, req, res) {
         if (position >= session.hi) {
           if (session.eof) break;
           await waitForChange(session, 1000);
+          // A source slower than the video delivers a few KB at a time, and forwarding each
+          // piece on its own costs about twice the CPU.
+          if (end - position >= READ_CHUNK_BYTES) await delay(GATHER_MS);
           continue;
         }
         var available = Math.min(session.hi, end + 1) - position;
@@ -1627,6 +1647,78 @@ function serveLocal(session, req, res) {
       }
     } finally {
       stream.cleanup();
+    }
+  })();
+}
+
+function rangeError(code) {
+  return Object.assign(new Error("Playback buffer range unavailable"), { code: code });
+}
+
+// Without the buffer a conversion reads through four connections: keep them, as one
+// alone can be slower than the video. A host that refused them is not asked again.
+function useConversionConnections(session) {
+  if (session.conversion) return;
+  session.conversion = true;
+  if (session.connections >= MAX_CONNECTIONS || session.eof) return;
+  session.connections = MAX_CONNECTIONS;
+  session.partBytes = Math.min(
+    MAX_PART_BYTES,
+    Math.floor(session.capBytes / (MAX_CONNECTIONS * 2))
+  );
+  [session.httpAgent, session.httpsAgent].forEach(function (agent) {
+    agent.maxSockets = MAX_CONNECTIONS + 3;
+    agent.maxFreeSockets = MAX_CONNECTIONS + 1;
+  });
+  // The open request has no end: replace it with the first bounded part.
+  startUpstream(session, session.hi);
+}
+
+// The audio conversion runs in this same service: hand it the buffered bytes directly.
+// Over HTTP every byte crossed the service twice more, and its parallel blocks looked
+// like seeks. Null when the range has to be requested as usual. `sequential` reads
+// follow the video, so they may move the buffer.
+function readRange(url, start, end, context, sequential) {
+  var match = /\/playback-buffer\/([0-9a-f]{32})\/media/i.exec(String(url || ""));
+  var session = match && sessions.get(match[1]);
+  if (!session || session.stopped || session.fallback || session.error) return null;
+  if (!sessionMetaReady(session) || !(end < session.totalBytes)) return null;
+  var contiguous = Array.from(session.streams).some(function (stream) {
+    return !stream.closed && !stream.res && stream.end + 1 === start;
+  });
+  var inWindow =
+    start >= session.lo &&
+    (contiguous || start <= session.hi + SKIP_BYTES) &&
+    end < activeMinCursor(session) + session.capBytes - HISTORY_BYTES;
+  if (!inWindow) {
+    var player = session.primaryStream && !session.primaryStream.closed;
+    if (!sequential || contiguous || player) return null;
+    closeAllStreams(session);
+    restartUpstream(session, start);
+  }
+  if (sequential) useConversionConnections(session);
+  var stream = { cursor: start, end: end, primary: false, closed: false, res: null };
+  stream.cleanup = function () {
+    stream.closed = true;
+    session.streams.delete(stream);
+    notifyWaiters(session);
+  };
+  session.streams.add(stream);
+  return (async function () {
+    try {
+      while (session.hi <= end) {
+        if (context && context.cancelled) throw rangeError("REQUEST_SUPERSEDED");
+        if (stream.closed || session.stopped || session.fallback || session.error)
+          throw rangeError("RANGE_ABORTED");
+        await waitForChange(session, 1000);
+      }
+      if (stream.closed || session.stopped || start < session.lo) throw rangeError("RANGE_ABORTED");
+      var buffer = readRingBytes(session, start, end - start + 1);
+      if (sequential) session.primaryCursor = end + 1;
+      return { buffer: buffer, totalSize: session.totalBytes };
+    } finally {
+      stream.cleanup();
+      pumpUpstream(session);
     }
   })();
 }
@@ -1659,6 +1751,7 @@ module.exports = {
   stop: stop,
   status: status,
   handle: handle,
+  readRange: readRange,
   _test: {
     normalizeBufferMb: normalizeBufferMb,
     parseMeminfoMb: parseMeminfoMb,

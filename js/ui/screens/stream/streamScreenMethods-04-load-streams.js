@@ -1,4 +1,5 @@
 import * as internals from "./streamScreen.js";
+import { MediaServerRepository } from "../../../data/mediaserver/mediaServerRepository.js";
 
 export function createStreamScreenMethods04() {
   const {
@@ -19,6 +20,7 @@ export function createStreamScreenMethods04() {
     mergeStreamItems,
     ensureAddonLogoImageProxyReady,
     preloadMatchedStreamBadgeImages,
+    usesWorkerBadgePreviews,
     sortStreamsByAddonOrder,
     TizenStreamingServerResolver,
     DirectDebridResolver
@@ -32,10 +34,15 @@ export function createStreamScreenMethods04() {
         this.pickerImagesDeferred = true;
         return;
       }
-      void Promise.all([
-        preloadMatchedStreamBadgeImages(streams, badgeSettings),
-        ...(badgeSettings.showAddonLogo === true ? [preloadAddonLogoImages(streams, this.addonLogoLookup)] : [])
-      ]).catch((error) => {
+      const tasks = [];
+      // The cards near the focus ask for worker previews themselves.
+      if (!usesWorkerBadgePreviews()) {
+        tasks.push(preloadMatchedStreamBadgeImages(streams, badgeSettings));
+      }
+      if (badgeSettings.showAddonLogo === true) {
+        tasks.push(preloadAddonLogoImages(streams, this.addonLogoLookup));
+      }
+      void Promise.all(tasks).catch((error) => {
         console.warn("Stream badge/logo warmup failed", error);
       });
     },
@@ -48,6 +55,7 @@ export function createStreamScreenMethods04() {
       const token = this.loadToken;
       const itemType = normalizeType(this.params?.itemType);
       const videoId = String(this.params?.videoId || this.params?.itemId || "");
+      this.preferredSourceNames = MediaServerRepository.preferredStreamSourceNames(itemType, videoId);
       const preserveExistingResults = Boolean(preserveResults && this.streams.length);
 
       this.loading = preserveExistingResults ? false : true;
@@ -202,7 +210,7 @@ export function createStreamScreenMethods04() {
             orderIndex: group?.addonOrderIndex
           }))
         );
-        this.streams = sortStreamsByAddonOrder(this.streams, this.sourceChips);
+        this.streams = sortStreamsByAddonOrder(this.streams, this.sourceChips, this.preferredSourceNames);
         this.scheduleDebridPreparation();
         if (!preserveExistingResults && this.streams.length && !this.streamUserMovedFocus && !this.streamInitialResultFocusAssigned) {
           this.streamInitialResultFocusAssigned = true;
@@ -277,7 +285,7 @@ export function createStreamScreenMethods04() {
           this.streams = mergeStreamItems(this.streams, missingStreams);
         }
         markSuccessfulSources(this.streams.map((stream) => stream.addonName));
-        this.streams = sortStreamsByAddonOrder(this.streams, this.sourceChips);
+        this.streams = sortStreamsByAddonOrder(this.streams, this.sourceChips, this.preferredSourceNames);
         this.scheduleDebridPreparation();
         if (this.streams.length && showAddonLogo && !this.pickerImagesDeferred) {
           void preloadAddonLogoImages(this.streams, this.addonLogoLookup).catch((error) => {

@@ -82,9 +82,9 @@
 
 .settings-dialog {
   width: 100%;
-  max-width: 37.5vw;
+  max-width: min(37.5vw, 720px);
   max-height: calc(100vh - 96px);
-  max-height: min(43vw, calc(100vh - 96px));
+  max-height: min(43vw, 826px, calc(100vh - 96px));
   padding: 48px;
   border-radius: 32px;
   border: 2px solid #333333;
@@ -260,6 +260,10 @@
   margin-bottom: 20px;
 }
 
+.library-view-mode-row.library-server-libraries {
+  flex-wrap: wrap;
+}
+
 .library-view-mode-button {
   min-width: 150px;
   padding: 14px 24px;
@@ -403,6 +407,15 @@
 .no-flex-gap .library-cloud-card > * + *,
 .no-flex-gap .library-cloud-file-button > * + * {
   margin-left: 16px;
+}
+
+.no-flex-gap .library-view-mode-row.library-server-libraries > * + * {
+  margin-left: 0;
+}
+
+.no-flex-gap .library-view-mode-row.library-server-libraries > * {
+  margin-right: 16px;
+  margin-bottom: 16px;
 }
 
 .no-flex-gap .library-cloud-search-shell > * + * {
@@ -570,8 +583,8 @@ body:not(.performance-constrained) .settings-dialog-list {
 /* ATV SubtitleAppearanceDialog: controls on the left, a live preview on the right
    (900dp wide). Flex wrap and order keep it working on engines without grid. */
 .settings-dialog.settings-subtitle-appearance-dialog {
-  width: 80vw;
-  max-width: 80vw;
+  width: min(80vw, 1536px);
+  max-width: min(80vw, 1536px);
   flex-direction: row;
   flex-wrap: wrap;
   align-content: flex-start;

@@ -599,6 +599,67 @@ test("playback buffer streams the whole file and serves distant probes without p
   }
 });
 
+test("a source slower than the video is forwarded in gathered pieces", async () => {
+  const pieces = 100;
+  const pieceBytes = 4 * 1024;
+  const origin = await startOrigin((req, res) => {
+    res.writeHead(206, {
+      "Content-Type": "video/x-matroska",
+      "Content-Range": `bytes 0-${TOTAL - 1}/${TOTAL}`,
+      "Content-Length": String(TOTAL)
+    });
+    let sent = 0;
+    const timer = setInterval(() => {
+      if (sent === pieces) return clearInterval(timer);
+      res.write(content(sent * pieceBytes, pieceBytes));
+      sent += 1;
+    }, 2);
+    res.on("close", () => clearInterval(timer));
+  });
+  let writes = 0;
+  const counting = http.createServer((req, res) => {
+    const write = res.write;
+    res.write = function (...args) {
+      writes += 1;
+      return write.apply(this, args);
+    };
+    playbackBuffer.handle(req, res);
+  });
+  await new Promise((resolve) => counting.listen(0, "127.0.0.1", resolve));
+  try {
+    const session = playbackBuffer._test.createSessionForTest({
+      url: origin.url("/slow.mkv"),
+      allowLoopback: true,
+      capacityBytes: CAPACITY
+    });
+    const received = await new Promise((resolve, reject) => {
+      const chunks = [];
+      let size = 0;
+      const req = http.get(
+        `http://127.0.0.1:${counting.address().port}${session.path}`,
+        { headers: { Range: "bytes=0-" } },
+        (res) => {
+          res.on("data", (chunk) => {
+            chunks.push(chunk);
+            size += chunk.length;
+            if (size < pieces * pieceBytes) return;
+            req.destroy();
+            resolve(Buffer.concat(chunks));
+          });
+        }
+      );
+      req.on("error", reject);
+    });
+    assert.deepEqual(received, content(0, pieces * pieceBytes));
+    assert.ok(writes < pieces / 2, `${writes} writes for ${pieces} pieces`);
+  } finally {
+    playbackBuffer._test.stopAll();
+    counting.closeAllConnections();
+    await new Promise((resolve) => counting.close(resolve));
+    await origin.close();
+  }
+});
+
 test("a probe just past a full buffer does not wait for the paused main stream", async () => {
   // Large enough that the system socket buffers cannot swallow the whole file.
   const total = 4 * TOTAL;
@@ -955,5 +1016,121 @@ test("webOS playback buffer setting and companion request are normalized", async
     Platform.getWebOsMajorVersion = originalMajor;
     globalThis.localStorage = originalLocalStorage;
     globalThis.webOS = originalWebOs;
+  }
+});
+
+test("a conversion reads the buffered bytes directly, in order and across a seek", async () => {
+  const seen = [];
+  const origin = await startOrigin((req, res) => {
+    const range = parseRequestRange(req.headers.range, TOTAL) || { start: 0, end: TOTAL - 1 };
+    seen.push(range.start);
+    serveMedia(req, res, range.start, range.end);
+  });
+  const session = playbackBuffer._test.createSessionForTest({
+    url: origin.url("/movie.mkv"),
+    capacityBytes: CAPACITY,
+    allowLoopback: true
+  });
+  const url = `${localBase}${session.path}`;
+  const state = playbackBuffer._test.getSession(session.id);
+  const size = 512 * 1024;
+  const read = (start, context) =>
+    playbackBuffer.readRange(url, start, start + size - 1, context, true);
+  try {
+    assert.equal(playbackBuffer.readRange(origin.url("/movie.mkv"), 0, 9, null, true), null);
+    await waitFor(() => state.hi > 0);
+    // Twice the capacity: the blocks read must make room for the next ones.
+    for (let start = 0; start < TOTAL; start += 4 * size) {
+      const blocks = [0, 1, 2, 3].map((index) => read(start + index * size));
+      assert.ok(blocks.every(Boolean), "blocks in a row are all served by the buffer");
+      const results = await Promise.all(blocks);
+      results.forEach((result, index) => {
+        assert.ok(result.buffer.equals(content(start + index * size, size)));
+        assert.equal(result.totalSize, TOTAL);
+      });
+    }
+    assert.equal(seen.length, new Set(seen).size, "nothing is downloaded twice");
+
+    // The seek index is read apart: the buffered video stays.
+    playbackBuffer.stop(session.id);
+    const other = playbackBuffer._test.createSessionForTest({
+      url: origin.url("/movie.mkv"),
+      capacityBytes: 1024 * 1024,
+      allowLoopback: true
+    });
+    const otherState = playbackBuffer._test.getSession(other.id);
+    await localRequest(`${localBase}${other.path}`, { range: "bytes=0-1023" });
+    const index = await localRequest(`${localBase}${other.path}`, {
+      range: `bytes=${TOTAL - 100}-${TOTAL - 1}`
+    });
+    assert.deepEqual(index.body, content(TOTAL - 100, 100));
+    assert.equal(otherState.lo, 0);
+    playbackBuffer.stop(other.id);
+  } finally {
+    playbackBuffer.stop(session.id);
+    await origin.close();
+  }
+});
+
+test("a conversion moves the buffer only with reads that follow the video", async () => {
+  const origin = await startOrigin((req, res) => {
+    const range = parseRequestRange(req.headers.range, TOTAL) || { start: 0, end: TOTAL - 1 };
+    serveMedia(req, res, range.start, range.end);
+  });
+  const session = playbackBuffer._test.createSessionForTest({
+    url: origin.url("/movie.mkv"),
+    capacityBytes: CAPACITY,
+    allowLoopback: true
+  });
+  const url = `${localBase}${session.path}`;
+  const state = playbackBuffer._test.getSession(session.id);
+  const size = 512 * 1024;
+  const read = (start, context) =>
+    playbackBuffer.readRange(url, start, start + size - 1, context, true);
+  try {
+    await waitFor(() => state.hi > 0);
+    await read(TOTAL / 2);
+    // Back to a part that is gone: only a read that follows the video moves the buffer.
+    assert.equal(playbackBuffer.readRange(url, 0, 9, null, false), null);
+    // A header it looks up there over HTTP leaves the buffer where it is.
+    const kept = state.lo;
+    await localRequest(url, { range: "bytes=0-1023" });
+    await localRequest(url, { range: "bytes=0-1023" });
+    assert.equal(state.lo, kept);
+    assert.ok((await read(0)).buffer.equals(content(0, size)));
+    assert.equal(state.streams.size, 0);
+
+    const context = { cancelled: false };
+    const late = read(state.hi, context);
+    context.cancelled = true;
+    if (late) await late.catch((error) => assert.equal(error.code, "REQUEST_SUPERSEDED"));
+
+    const stopped = read(TOTAL - size);
+    playbackBuffer.stop(session.id);
+    await assert.rejects(stopped, { code: "RANGE_ABORTED" });
+    assert.equal(read(0), null);
+  } finally {
+    playbackBuffer.stop(session.id);
+    await origin.close();
+  }
+});
+
+test("parallel connections keep filling the buffer while nobody reads it", async () => {
+  const origin = await startOrigin((req, res) => {
+    const range = parseRequestRange(req.headers.range, TOTAL) || { start: 0, end: TOTAL - 1 };
+    serveMedia(req, res, range.start, range.end);
+  });
+  const session = playbackBuffer._test.createSessionForTest({
+    url: origin.url("/movie.mkv"),
+    capacityBytes: CAPACITY,
+    connections: 4,
+    allowLoopback: true
+  });
+  try {
+    const state = playbackBuffer._test.getSession(session.id);
+    await waitFor(() => state.hi > CAPACITY - state.partBytes);
+  } finally {
+    playbackBuffer.stop(session.id);
+    await origin.close();
   }
 });

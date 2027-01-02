@@ -72,6 +72,7 @@ export function createHomeScreenMethods24() {
     isCompletedForContinueWatching,
     episodeKey,
     episodeSortKey,
+    watchedItemIdentityValues,
     buildNextUpSeedFromWatchedItem
   } = internals;
 
@@ -594,7 +595,12 @@ export function createHomeScreenMethods24() {
         }
         return;
       }
-      const retry = { src, attempts: 0, timer: null };
+      const retry = {
+        src,
+        attempts: 0,
+        timer: null,
+        fallbacks: String(image.dataset?.fallbackSrcs || "")
+      };
       artworkRetries.set(image, retry);
       const route = Router.getCurrent();
       image.addEventListener("error", () => {
@@ -615,6 +621,10 @@ export function createHomeScreenMethods24() {
             imageRequests.delete(image);
             delete image.dataset.originalSrc;
             image.removeAttribute("src");
+            if (image.dataset) {
+              // The inline error handler consumed the queue on the failed load.
+              image.dataset.fallbackSrcs = retry.fallbacks;
+            }
             image.dataset.src = retry.src;
             if (this.container && Router.getCurrent() === route) {
               this.scheduleHomeLazyImageHydration(this.getCurrentFocusedNode?.() || null, { viewportChanged: true });
@@ -623,6 +633,38 @@ export function createHomeScreenMethods24() {
           delay + Math.random() * delay
         );
       });
+    },
+    retryFailedHomeArtwork(node = null) {
+      if (!node || typeof node.querySelectorAll !== "function") {
+        return false;
+      }
+      const selector = "img.content-poster, img.home-poster-landscape-logo, img.home-continue-bg";
+      const images = [];
+      if (node.matches?.(selector)) {
+        images.push(node);
+      }
+      node.querySelectorAll?.(selector).forEach((image) => images.push(image));
+      let retried = false;
+      images.forEach((image) => {
+        const retry = artworkRetries.get(image);
+        if (!retry || image.dataset?.src || !image.classList?.contains?.("placeholder")) {
+          return;
+        }
+        const src = image.getAttribute?.("src");
+        const failed = !src || (image.complete && Number(image.naturalWidth || 0) === 0);
+        if (!failed) {
+          return;
+        }
+        clearArtworkRetry(image);
+        if (image.dataset) {
+          image.dataset.fallbackSrcs = retry.fallbacks;
+          delete image.dataset.originalSrc;
+          image.dataset.src = retry.src;
+        }
+        image.removeAttribute?.("src");
+        retried = true;
+      });
+      return retried;
     },
     assignHomeLazyImageSource(image, src, priority = 2, premeasured = null) {
       this.trackHomeLazyImageRetry(image, src);
@@ -1085,20 +1127,31 @@ export function createHomeScreenMethods24() {
       return applyRewatchRunPositions(seeds, rewatchRuns, { cutoffMs });
     },
     buildWatchedEpisodeIndex(watchedItems = []) {
-      const byContent = new Map();
+      const byIdentity = new Map();
       (Array.isArray(watchedItems) ? watchedItems : []).forEach((entry) => {
-        const contentId = String(entry?.contentId || "").trim();
         const season = Number(entry?.season || 0);
         const episode = Number(entry?.episode || 0);
-        if (!contentId || season <= 0 || episode <= 0) {
+        if (!String(entry?.contentId || "").trim() || season <= 0 || episode <= 0) {
           return;
         }
-        if (!byContent.has(contentId)) {
-          byContent.set(contentId, new Set());
-        }
-        byContent.get(contentId).add(episodeKey(season, episode));
+        const key = episodeKey(season, episode);
+        (watchedItemIdentityValues?.(entry) || [entry.contentId]).forEach((identity) => {
+          if (!byIdentity.has(identity)) {
+            byIdentity.set(identity, new Set());
+          }
+          byIdentity.get(identity).add(key);
+        });
       });
-      return byContent;
+      Object.defineProperty(byIdentity, "forContent", {
+        value(reference = {}) {
+          const keys = new Set();
+          (watchedItemIdentityValues?.(reference) || [reference.contentId]).forEach((identity) => {
+            byIdentity.get(identity)?.forEach((key) => keys.add(key));
+          });
+          return keys;
+        }
+      });
+      return byIdentity;
     }
   };
 }
